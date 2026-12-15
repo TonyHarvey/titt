@@ -103,7 +103,7 @@ Works with Claude or Google Gemini (the free tier is enough).
 ```
  Each customer site                              Your network
  ┌────────────────────────────────┐              ┌───────────────────────────────────────┐
- │ Windows agent on every machine │              │ Monitoring hub                        │
+ │ Windows agent on every machine │              │ TITT hub                              │
  │   (windows_exporter + scripts) │   WireGuard  │  Prometheus  (90 days, all sites)     │
  │            │ scrape            │   outbound   │  Alertmanager                         │
  │ Small Prometheus box ──────────┼─────────────►│  Hub app: web page, emails, fixes,    │
