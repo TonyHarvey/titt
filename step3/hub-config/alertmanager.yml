@@ -1,0 +1,41 @@
+# Hub Alertmanager: everything goes to the AI alert assistant, which emails you.
+# Problems with the assistant itself go straight to plain email.
+route:
+  receiver: ai-assistant
+  group_by: ["customer", "alertname", "instance"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    - matchers: ['alertname=~"AlertAssistantDown|AlertAssistantFailing"']
+      receiver: email
+      repeat_interval: 2h
+    - matchers: ['severity="critical"']
+      receiver: ai-assistant
+      repeat_interval: 2h
+    - matchers: ['severity="info"']
+      receiver: ai-assistant
+      repeat_interval: 7d
+
+receivers:
+  - name: ai-assistant
+    webhook_configs:
+      - url: "http://127.0.0.1:5001/alert"
+        send_resolved: true
+  - name: email
+    email_configs:
+      - to: "YOUR-ADDRESS"
+        from: "YOUR-ADDRESS"
+        smarthost: "smtp.gmail.com:587"
+        auth_username: "YOUR-ADDRESS"
+        auth_password: "APP-PASSWORD"
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ["customer", "instance"]
+  # Whole site silent: don't also alert on every machine there
+  - source_matchers: ['alertname="CustomerSiteSilent"']
+    target_matchers: ['alertname=~".+"']
+    equal: ["customer"]

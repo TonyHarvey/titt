@@ -1,0 +1,24 @@
+  # hub 2.15.0: routers' ARP tables, for the "new device on the network" alert
+  - job_name: "snmp_arp"
+    scrape_interval: 5m
+    scrape_timeout: 60s
+    metrics_path: /snmp
+    params:
+      auth: [draytek]
+      module: [arp]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets-network/snmp-*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+      - target_label: __address__
+        replacement: "127.0.0.1:9116"
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "ipNetToMediaPhysAddress"
+        action: keep

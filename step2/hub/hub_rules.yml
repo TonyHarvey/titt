@@ -1,0 +1,25 @@
+groups:
+  - name: hub
+    rules:
+      # The customer's Prometheus sent data in the last 2 hours but nothing now.
+      # Means the site lost power/internet, the VPN dropped, or Prometheus died.
+      - alert: CustomerSiteSilent
+        expr: |
+          group by (customer) (present_over_time(up{job="prometheus"}[2h]))
+          unless
+          group by (customer) (up{job="prometheus"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No data from customer {{ $labels.customer }} for 10+ minutes"
+          description: "The hub has stopped receiving metrics from {{ $labels.customer }}. Their internet, power, VPN link or Prometheus container may be down. Their local alert emails may also not be getting out."
+
+      - alert: CustomerMachineDownLongTime
+        expr: up{job="windows", role!="workstation"} == 0
+        for: 2h
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been down for 2 hours"
+          description: "Escalation: the customer site already alerted locally; this is still unresolved after 2 hours."

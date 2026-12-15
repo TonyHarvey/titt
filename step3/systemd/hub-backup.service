@@ -1,0 +1,12 @@
+[Unit]
+Description=Monitoring hub: back up its own settings and state
+After=network-online.target
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+# Runs as root to read the WireGuard and config files. No StateDirectory= (it would re-own the folder to root).
+User=root
+Environment=STATE_DIR=/var/lib/alert-assistant
+EnvironmentFile=/etc/alert-assistant/config.env
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python hub_backup.py

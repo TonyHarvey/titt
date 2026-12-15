@@ -1,0 +1,4 @@
+# /etc/prometheus/targets/hosts.yml
+- targets: ["BWLHV003:9182", "BWLHV004:9182"]
+  labels:
+    role: hyperv-host

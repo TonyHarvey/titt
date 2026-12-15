@@ -1,0 +1,52 @@
+# Publishes a GitHub release whenever step3/VERSION changes on main.
+# The hub's "Updates from GitHub" card installs hub-X.Y.Z.tar.gz from the latest release.
+name: release
+on:
+  push:
+    branches: [main]
+    paths: ["step3/VERSION", "step4/agent/VERSION.txt", ".github/workflows/release.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        id: v
+        run: |
+          hub=$(tr -d '[:space:]' < step3/VERSION)
+          agent=$(tr -d '[:space:]' < step4/agent/VERSION.txt)
+          grep -q "HUB_VERSION = \"$hub\"" step3/app/version.py || { echo "version.py doesn't match step3/VERSION"; exit 1; }
+          grep -q "AGENT_VERSION = \"$agent\"" step3/app/version.py || { echo "version.py doesn't match agent VERSION.txt"; exit 1; }
+          echo "hub=$hub" >> "$GITHUB_OUTPUT"; echo "agent=$agent" >> "$GITHUB_OUTPUT"
+          if gh release view "v$hub" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check Python
+        if: steps.v.outputs.exists != '1'
+        run: python3 -m py_compile step3/app/*.py
+      - name: Cross-page consistency test
+        if: steps.v.outputs.exists != '1'
+        run: |
+          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q requests pydantic
+          /tmp/t/bin/python step3/tests/test_consistency.py
+          /tmp/t/bin/python step3/tests/test_zammad.py
+      - name: Build
+        if: steps.v.outputs.exists != '1'
+        run: |
+          mkdir -p dist
+          tar czf "dist/hub-${{ steps.v.outputs.hub }}.tar.gz" --exclude=__pycache__ step3
+          cp step3/hub-install.sh dist/hub-install.sh
+          (cd step4 && zip -qr "../dist/agent-${{ steps.v.outputs.agent }}.zip" agent)
+          (cd step4/customer && tar czf ../../dist/customer-kits.tar.gz site proxmox network ups hardware)
+          awk -v h="${{ steps.v.outputs.hub }}" 'index($0,"## Hub " h)==1{p=1;print;next} p&&/^## Hub /{exit} p' CHANGELOG.md > dist/notes.md
+          ls -la dist
+      - name: Release
+        if: steps.v.outputs.exists != '1'
+        run: |
+          gh release create "v${{ steps.v.outputs.hub }}" dist/*.tar.gz dist/*.zip dist/hub-install.sh \
+            --title "Hub ${{ steps.v.outputs.hub }} / agent ${{ steps.v.outputs.agent }}" --notes-file dist/notes.md --target "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}

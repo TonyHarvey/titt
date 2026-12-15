@@ -1,0 +1,29 @@
+# Runs on every pull request and push that changes the hub: the same checks the release runs before it publishes,
+# so a page that disagrees with another (counts, "since when", Start fresh, times) is caught before merging.
+name: hub-checks
+on:
+  pull_request:
+    paths: ["step3/**", ".github/workflows/hub-checks.yml"]
+  push:
+    branches-ignore: [main]
+    paths: ["step3/**", ".github/workflows/hub-checks.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Python
+        run: python3 -m py_compile step3/app/*.py
+      - name: Cross-page consistency test
+        run: |
+          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q requests pydantic
+          /tmp/t/bin/python step3/tests/test_consistency.py
+          /tmp/t/bin/python step3/tests/test_zammad.py
+      - name: Alert rules (promtool check + rule unit tests)
+        run: |
+          curl -sSL https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz | tar xz -C /tmp
+          /tmp/prometheus-3.1.0.linux-amd64/promtool check rules step3/hub-config/*_rules.yml
+          cd step3/tests && /tmp/prometheus-3.1.0.linux-amd64/promtool test rules *.test.yml

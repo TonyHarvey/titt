@@ -1,0 +1,13 @@
+[Unit]
+Description=AI alert assistant (Alertmanager webhook -> Claude -> email)
+After=network-online.target prometheus.service
+[Service]
+Environment=TZ=Europe/London
+User=alert-assistant
+StateDirectory=alert-assistant
+EnvironmentFile=/etc/alert-assistant/config.env
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python alert_app.py
+Restart=always
+[Install]
+WantedBy=multi-user.target

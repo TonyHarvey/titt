@@ -1,0 +1,11 @@
+# DrayTek routers asked over SNMP every minute. "name" is how they appear in the hub.
+- targets: ["192.168.60.99"]
+  labels:
+    name: BWL-ROUTER-MAIN
+    site: main
+    ui: "https://192.168.60.99"
+- targets: ["192.168.70.1"]
+  labels:
+    name: RIVERSIDE-ROUTER
+    site: riverside
+    ui: "https://192.168.70.1"

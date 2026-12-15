@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitoring hub: install an uploaded hub bundle
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+User=root
+Environment=STATE_DIR=/var/lib/alert-assistant
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python hub_upgrade.py
+TimeoutStartSec=20min

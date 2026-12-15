@@ -1,0 +1,142 @@
+# Hub: /etc/prometheus/rules/security_hygiene_rules.yml
+# Uses the nightly inventory written by Write-Inventory.ps1 on each machine.
+groups:
+  - name: security_hygiene
+    rules:
+      - alert: LaptopNotEncrypted
+        expr: monitoring_bitlocker_system_protected == 0 and on (customer, instance) monitoring_is_laptop == 1
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: laptop without BitLocker"
+          description: "If this laptop is lost or stolen, anyone can read its disk. Turn BitLocker on (the recovery key is saved to AD/Entra first)."
+
+      - alert: DomainAccountIsLocalAdmin
+        # SvcAccount is the hub's own WinRM account: it has to stay a local admin.
+        expr: |
+          monitoring_local_admin_member{member!~"(?i).*\\\\svcaccount"} == 1
+          and on (customer, instance) up{job="windows",role="workstation"}
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.member }} is a local administrator"
+          description: "Users with local admin rights can install anything, turn off protection and bypass policies (like the no-shutdown rule). Remove it unless it's intended; use Ignore for accounts that should stay."
+
+      - alert: PCRestartOverdue
+        # a PC/laptop that has needed a restart for 7+ days (min over 7 days = it never stopped needing it)
+        expr: |
+          min_over_time(monitoring_reboot_pending[7d]) == 1
+          and on (customer, instance) count_over_time(monitoring_reboot_pending[7d]) > 20
+          and on (customer, instance) up{job="windows",role="workstation"} == 1
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has needed a restart for over a week"
+          description: "Installed updates (often security fixes) aren't active until this PC restarts. Auto-heal can restart it at 03:00."
+
+      - alert: RebootPendingOver3Days
+        expr: monitoring_reboot_pending == 1
+        for: 3d
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has needed a restart for 3+ days"
+          description: "Updates are installed but not active until the machine restarts. Security fixes (e.g. for actively exploited flaws) don't protect the machine until then."
+
+      - alert: DefenderRealtimeOff
+        expr: |
+          monitoring_defender_realtime_enabled == 0
+          unless on (customer, instance)
+          monitoring_antivirus_product_info{name!~"(?i).*(windows|microsoft) defender.*"}
+          unless on (customer, instance)
+          monitoring_av_service_running == 1
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: antivirus real-time protection is OFF"
+          description: "Microsoft Defender real-time protection is disabled and no other antivirus (Sophos, ESET, etc.) is running."
+
+      - alert: ThirdPartyAntivirusStopped
+        expr: max by (customer, instance, product) (monitoring_av_service_running) == 0
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.product }} antivirus is installed but not running"
+          description: "None of the {{ $labels.product }} services on {{ $labels.instance }} are running, so the machine may be unprotected. Check the {{ $labels.product }} console or Services."
+
+      - alert: AntivirusSignaturesOld
+        expr: monitoring_defender_signature_age_days > 3 and on (customer, instance) monitoring_defender_realtime_enabled == 1
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: antivirus definitions are {{ $value }} days old"
+          description: "Defender signatures haven't updated for over 3 days. Check Windows Update / WSUS / internet access."
+
+      - alert: FirewallProfileOff
+        expr: monitoring_firewall_profile_enabled == 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: Windows Firewall {{ $labels.profile }} profile is off"
+          description: "The {{ $labels.profile }} firewall profile is disabled."
+
+      - alert: SMB1Enabled
+        expr: monitoring_smb1_server_enabled == 1
+        for: 1h
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.instance }} still has SMBv1 enabled"
+          description: "SMBv1 is obsolete and was used by WannaCry/NotPetya. Disable it unless a very old device needs it."
+
+      - alert: InventoryNotUpdating
+        expr: (time() - monitoring_inventory_timestamp_seconds) / 86400 > 2
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: nightly inventory hasn't run for {{ $value | printf \"%.0f\" }} days"
+          description: "Check the 'Monitoring inventory' scheduled task on the machine. Vulnerability checks rely on it."
+
+  # From Write-Events.ps1 (every 15 min on each machine). "Recent" = in the last 45 minutes.
+  - name: windows_events
+    rules:
+      - alert: UnexpectedShutdownOrCrash
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type=~"unexpected_shutdown|bluescreen"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} crashed or lost power ({{ $labels.type }})"
+          description: "Windows recorded an unexpected shutdown / bugcheck. Check System log events 41, 6008 and 1001 for the cause. This alerts even on machines marked as switched off on purpose: a power loss, a held power button or a crash isn't a planned shutdown."
+
+      - alert: DiskOrFilesystemErrors
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type=~"disk_errors|filesystem_errors"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.type }} in the event log"
+          description: "Disk or NTFS errors often come before a disk failure or data corruption. Check the RAID controller/disk health and backups now."
+
+      - alert: SecurityLogCleared
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="security_log_cleared"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: the Security event log was cleared"
+          description: "Clearing the security log is a common attacker step. Confirm someone did this on purpose."
+
+      - alert: AddedToPrivilegedGroup
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="added_to_privileged_group"}) < 2700
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: an account was added to a privileged group"
+          description: "Check Security log events 4728/4732/4756 and confirm the change was expected."
+
+      - alert: NewServiceInstalled
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="new_service_installed"}) < 2700 and on (customer, instance) up{role!="workstation"}
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.instance }}: a new Windows service was installed"
+          description: "Usually software installs/updates; occasionally malware persistence. System log event 7045 has the details."
+
+      - alert: ManyFailedLogons
+        expr: monitoring_events_24h{type="failed_logons"} > 100
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value }} failed logons in 24 hours"
+          description: "Possible password guessing or a service using an old password. See which accounts and source IPs in the Investigate page."

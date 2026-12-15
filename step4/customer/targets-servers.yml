@@ -1,0 +1,4 @@
+# /etc/prometheus/targets/servers.yml  - put the VM computer names here
+- targets: ["SERVER1:9182", "SERVER2:9182"]
+  labels:
+    role: server

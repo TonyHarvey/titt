@@ -1,0 +1,101 @@
+# Hub: /etc/prometheus/rules/security_hygiene_rules.yml
+# Uses the nightly inventory written by Write-Inventory.ps1 on each machine.
+groups:
+  - name: security_hygiene
+    rules:
+      - alert: RebootPendingOver3Days
+        expr: monitoring_reboot_pending == 1
+        for: 3d
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has needed a restart for 3+ days"
+          description: "Updates are installed but not active until the machine restarts. Security fixes (e.g. for actively exploited flaws) don't protect the machine until then."
+
+      - alert: DefenderRealtimeOff
+        expr: |
+          monitoring_defender_realtime_enabled == 0
+          unless on (customer, instance)
+          monitoring_antivirus_product_info{name!~"(?i).*(windows|microsoft) defender.*"}
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: antivirus real-time protection is OFF"
+          description: "Microsoft Defender real-time protection is disabled and no other antivirus is registered."
+
+      - alert: AntivirusSignaturesOld
+        expr: monitoring_defender_signature_age_days > 3 and on (customer, instance) monitoring_defender_realtime_enabled == 1
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: antivirus definitions are {{ $value }} days old"
+          description: "Defender signatures haven't updated for over 3 days. Check Windows Update / WSUS / internet access."
+
+      - alert: FirewallProfileOff
+        expr: monitoring_firewall_profile_enabled == 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: Windows Firewall {{ $labels.profile }} profile is off"
+          description: "The {{ $labels.profile }} firewall profile is disabled."
+
+      - alert: SMB1Enabled
+        expr: monitoring_smb1_server_enabled == 1
+        for: 1h
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.instance }} still has SMBv1 enabled"
+          description: "SMBv1 is obsolete and was used by WannaCry/NotPetya. Disable it unless a very old device needs it."
+
+      - alert: InventoryNotUpdating
+        expr: (time() - monitoring_inventory_timestamp_seconds) / 86400 > 2
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: nightly inventory hasn't run for {{ $value | printf \"%.0f\" }} days"
+          description: "Check the 'Monitoring inventory' scheduled task on the machine. Vulnerability checks rely on it."
+
+  # From Write-Events.ps1 (every 15 min on each machine). "Recent" = in the last 45 minutes.
+  - name: windows_events
+    rules:
+      - alert: UnexpectedShutdownOrCrash
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type=~"unexpected_shutdown|bluescreen"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} crashed or lost power ({{ $labels.type }})"
+          description: "Windows recorded an unexpected shutdown / bugcheck. Check System log events 41, 6008 and 1001 for the cause."
+
+      - alert: DiskOrFilesystemErrors
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type=~"disk_errors|filesystem_errors"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.type }} in the event log"
+          description: "Disk or NTFS errors often come before a disk failure or data corruption. Check the RAID controller/disk health and backups now."
+
+      - alert: SecurityLogCleared
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="security_log_cleared"}) < 2700
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: the Security event log was cleared"
+          description: "Clearing the security log is a common attacker step. Confirm someone did this on purpose."
+
+      - alert: AddedToPrivilegedGroup
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="added_to_privileged_group"}) < 2700
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: an account was added to a privileged group"
+          description: "Check Security log events 4728/4732/4756 and confirm the change was expected."
+
+      - alert: NewServiceInstalled
+        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="new_service_installed"}) < 2700 and on (customer, instance) up{role!="workstation"}
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.instance }}: a new Windows service was installed"
+          description: "Usually software installs/updates; occasionally malware persistence. System log event 7045 has the details."
+
+      - alert: ManyFailedLogons
+        expr: monitoring_events_24h{type="failed_logons"} > 100
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value }} failed logons in 24 hours"
+          description: "Possible password guessing or a service using an old password. See which accounts and source IPs in the Investigate page."

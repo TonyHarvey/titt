@@ -1,0 +1,15 @@
+# Windows machines (windows_exporter from the monitoring agent). Targets: /etc/prometheus/targets/*.yml
+# Same as the BWL "windows" job, plus an optional "name" label that overrides the address as the machine name
+# (handy at home, where PCs are added by IP).
+  - job_name: "windows"
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):\\d+"
+        target_label: instance
+        replacement: "$1"
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+        replacement: "$1"

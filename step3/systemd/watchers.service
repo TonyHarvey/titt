@@ -1,0 +1,11 @@
+[Unit]
+Description=Monitoring hub: Sophos Central, new devices, Microsoft 365 checks
+After=network-online.target
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+User=alert-assistant
+StateDirectory=alert-assistant
+EnvironmentFile=/etc/alert-assistant/config.env
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python watchers.py

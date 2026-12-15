@@ -1,0 +1,6 @@
+[Unit]
+Description=Upgrade the hub when a bundle is uploaded on Settings > Hub upkeep
+[Path]
+PathExists=/var/lib/alert-assistant/upgrade/incoming.tar.gz
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,127 @@
+# promtool test rules step3/tests/expected_off_rules.test.yml  (hub 2.52.0, "switched off on purpose")
+# Download promtool from the Prometheus release on github.com; run from the repository root.
+rule_files:
+  - ../hub-config/customer_rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # SRV1 is off and marked (reminder after 1 day); SRV2 is off and not marked; PC1 is off, marked, no reminder
+      - series: 'up{job="windows",customer="acme",instance="SRV1",role="server"}'
+        values: '0x2000'
+      - series: 'up{job="windows",customer="acme",instance="SRV2",role="server"}'
+        values: '0x2000'
+      - series: 'up{job="windows",customer="acme",instance="PC1",role="workstation"}'
+        values: '0x5000'
+      - series: 'up{job="linux",customer="acme",instance="pve1:9100",role="proxmox-host"}'
+        values: '0x2000'
+      # what the hub's /metrics publishes (the scrape adds job and instance)
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="SRV1"}'
+        values: '1x2000'
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="PC1"}'
+        values: '0x5000'
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="pve1:9100"}'
+        values: '3x2000'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MachineDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: windows, customer: acme, instance: SRV2, role: server}
+            exp_annotations:
+              summary: "acme: SRV2 is not responding"
+              description: "Prometheus has not been able to reach SRV2 (server) for 5 minutes. The machine may be off, crashed, or the windows_exporter service may have stopped."
+      - eval_time: 10m
+        alertname: LinuxHostDown
+        exp_alerts: []
+      - eval_time: 23h
+        alertname: SwitchedOffLongerThanUsual
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: SwitchedOffLongerThanUsual
+        exp_alerts:
+          - exp_labels: {severity: warning, reminder_days: "1", job: windows, customer: acme, instance: SRV1, role: server}
+            exp_annotations:
+              summary: "acme: SRV1 has been switched off for over 1 day"
+              description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 1 day. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+      - eval_time: 80h
+        alertname: WorkstationOfflineForDays
+        exp_alerts: []
+
+  # hub 2.52.3: Proxmox host pve2 is marked and off. The hub then publishes its guests (VM SRV9, CT web1) with
+  # via_host and value 0: they don't alert while the host is off, and get no reminder of their own.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="pve",customer="acme",instance="pve2"}'
+        values: '0x3000'
+      - series: 'up{job="windows",customer="acme",instance="SRV9",role="server"}'
+        values: '0x3000'
+      - series: 'up{job="linux",customer="acme",instance="web1:9100",role="container"}'
+        values: '0x3000'
+      - series: 'up{job="pve",customer="acme",instance="pve3"}'
+        values: '0x3000'
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="pve2"}'
+        values: '1x3000'
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="SRV9",via_host="pve2"}'
+        values: '0x3000'
+      - series: 'monitoring_hub_switched_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",machine="web1:9100",via_host="pve2"}'
+        values: '0x3000'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MachineDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LinuxHostDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ProxmoxExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: pve, customer: acme, instance: pve3}
+            exp_annotations:
+              summary: "acme: can't read the Proxmox API on pve3"
+              description: "Container and VM checks are paused. On the site's Prometheus container: systemctl status pve-exporter and journalctl -u pve-exporter -n 20. Common causes: the API token was deleted or expired, or the Proxmox host's IP changed."
+      - eval_time: 25h
+        alertname: SwitchedOffLongerThanUsual
+        exp_alerts:
+          - exp_labels: {severity: warning, reminder_days: "1", job: pve, customer: acme, instance: pve2}
+            exp_annotations:
+              summary: "acme: pve2 has been switched off for over 1 day"
+              description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 1 day. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+  # hub 2.53.0: stopped guests that are switched off on purpose (themselves, as a machine, or via their host)
+  - interval: 1m
+    input_series:
+      - series: 'pve_up{job="pve",customer="acme",instance="pve1",id="lxc/105"}'
+        values: '0x60'
+      - series: 'pve_up{job="pve",customer="acme",instance="pve1",id="lxc/106"}'
+        values: '0x60'
+      - series: 'pve_onboot_status{job="pve",customer="acme",instance="pve1",id="lxc/105"}'
+        values: '1x60'
+      - series: 'pve_onboot_status{job="pve",customer="acme",instance="pve1",id="lxc/106"}'
+        values: '1x60'
+      - series: 'pve_guest_info{job="pve",customer="acme",instance="pve1",id="lxc/105",name="web1",type="lxc",template="0"}'
+        values: '1x60'
+      - series: 'pve_guest_info{job="pve",customer="acme",instance="pve1",id="lxc/106",name="db1",type="lxc",template="0"}'
+        values: '1x60'
+      - series: 'windows_hyperv_vm_state{job="windows",customer="acme",instance="HV01",vm="SQL01",state="running"}'
+        values: '0x60'
+      - series: 'windows_hyperv_vm_state{job="windows",customer="acme",instance="HV01",vm="TEST01",state="running"}'
+        values: '0x60'
+      - series: 'monitoring_hub_guest_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",host="pve1",guest="lxc/105"}'
+        values: '1x60'
+      - series: 'monitoring_hub_guest_off_ok{job="alert-assistant",instance="127.0.0.1:5001",customer="acme",host="HV01",guest="TEST01"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProxmoxGuestStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, job: pve, customer: acme, instance: pve1, id: lxc/106, name: db1, type: lxc}
+            exp_annotations:
+              summary: "pve1: db1 (lxc/106) is stopped but set to start at boot"
+              description: "It is marked 'Start at boot' in Proxmox, so it is meant to be running. Start it from the Proxmox web UI (or pct start / qm start with its number) and check its log if it stops again. If it's off on purpose, press 'off on purpose?' on its row (Overview > Containers and VMs on the host) or untick 'Start at boot' in its Options."
+      - eval_time: 30m
+        alertname: HyperVVmNotRunning
+        exp_alerts:
+          - exp_labels: {severity: critical, job: windows, customer: acme, instance: HV01, vm: SQL01, state: running}
+            exp_annotations:
+              summary: "VM SQL01 on HV01 is not running"
+              description: "Hyper-V reports virtual machine SQL01 is no longer in the running state. If it is off on purpose, mark it on HV01: Fix it > Switched off on purpose."

@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- TITT "Pulse T": the T's crossbar is a heartbeat line (docs/titt-logo.svg, centred in the safe zone) -->
+    <group android:translateX="22" android:translateY="22">
+        <path android:fillColor="#00000000" android:strokeColor="#2DD4BF" android:strokeWidth="5"
+            android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M12,22H25L28.5,13 33,31 36.5,22H52" />
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="6.5"
+            android:strokeLineCap="round" android:pathData="M32,31V52" />
+    </group>
+</vector>

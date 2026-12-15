@@ -1,0 +1,5 @@
+# /etc/prometheus/targets/riverside.yml  - PCs at the Riverside office (192.168.70.0/24, over the site-to-site VPN)
+- targets: ["RIVERSIDE-DT01:9182", "RIVERSIDE-DT02:9182"]
+  labels:
+    role: workstation
+    site: riverside

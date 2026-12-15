@@ -1,0 +1,5 @@
+# A real web request (DNS + connect + HTTPS) every 30 s. Catches "ping works but web doesn't".
+- targets: ["https://www.gstatic.com/generate_204"]
+  labels:
+    kind: internet
+    site: main

@@ -1,0 +1,4 @@
+# Logins for the hub's Prometheus (web UI and remote_write).
+# bcrypt hashes only. add-customer.sh appends one line per customer.
+basic_auth_users:
+  admin: "REPLACE-WITH-HASH"  # install.sh fills this in

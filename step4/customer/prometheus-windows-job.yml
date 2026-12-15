@@ -1,0 +1,11 @@
+# In the CUSTOMER's /etc/prometheus/prometheus.yml, REPLACE the existing
+# job_name: "windows" block with this. Machines then live in small list files
+# under /etc/prometheus/targets/ and Prometheus picks up edits by itself (no restart).
+  - job_name: "windows"
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):\\d+"
+        target_label: instance
+        replacement: "$1"

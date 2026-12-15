@@ -1,0 +1,11 @@
+<p style='font-family:Arial;color:#667085'>Subject: <b>[WARNING] Brightwell Ltd · BWLHV003 C: drive is 91% full and on track to fill in about 4 days</b> (illustrative example, not real data)</p><div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px">
+<div style="border-left:6px solid #c4320a;padding:8px 14px;background:#f9fafb">
+<div style="font-size:12px;color:#667085">Brightwell Ltd · BWLHV003 · DiskWillFillWithin7Days</div>
+<div style="font-size:18px;font-weight:600">BWLHV003 C: drive is 91% full and on track to fill in about 4 days</div>
+<div style="color:#c4320a;font-weight:600">Urgency: today</div></div>
+<p>C: on BWLHV003 (Hyper-V host) has 21 GB free of 237 GB. It was 85% full a week ago, so it is growing by roughly 2 GB a day. The VMs&#x27; disks are on D:, so this growth is coming from the host OS itself.</p>
+<h3>Likely causes</h3><ul><li>Windows Update cache (C:\Windows\SoftwareDistribution) after the 4 pending updates downloaded</li><li>Acronis agent logs or local backup cache under C:\ProgramData\Acronis</li><li>Hyper-V checkpoints (.avhdx) or VM config stored on C: by default</li></ul>
+<h3>Fix now</h3><ul><li>Run Disk Cleanup as administrator and tick &#x27;Windows Update Cleanup&#x27; (or: Dism /Online /Cleanup-Image /StartComponentCleanup)</li><li>Find the biggest folders: Get-ChildItem C:\ -Directory | ForEach-Object { [pscustomobject]@{Path=$_.FullName; GB=[math]::Round((Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum/1GB,1)} } | Sort GB -Desc</li><li>In Hyper-V Manager, check each VM for old checkpoints and merge any that aren&#x27;t needed</li></ul>
+<h3>Prevent it happening again</h3><ul><li>Set Hyper-V default VM/checkpoint paths to D:</li><li>Install the pending updates and reboot in the next maintenance window</li><li>Add a monthly scheduled task for component cleanup</li></ul>
+<p style="color:#667085;font-size:13px"><b>Check first:</b> The data shows growth but not which folder; confirm with the size check above before deleting anything.</p>
+<p style="color:#98a2b3;font-size:11px">Started 2026-12-11T01:00:00Z. AI-generated advice: review before acting.</p></div>

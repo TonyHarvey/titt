@@ -1,0 +1,6 @@
+[Unit]
+Description=Run a hub backup when "Back up now" is pressed
+[Path]
+PathExists=/var/lib/alert-assistant/triggers/backup
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly customer health report
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+User=alert-assistant
+StateDirectory=alert-assistant
+EnvironmentFile=/etc/alert-assistant/config.env
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python weekly_report.py

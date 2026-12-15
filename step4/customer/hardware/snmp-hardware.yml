@@ -1,0 +1,445 @@
+# snmp_exporter modules for server hardware health, read from the management controller:
+#   dell_idrac  Dell iDRAC 7/8/9 (IDRAC-MIB-SMIv2): overall status, physical disks, RAID volumes, temperatures,
+#               fans, power supplies, RAID controller, batteries, memory, processors.
+#   hpe_ilo     HPE iLO 4/5/6 (CPQHLTH-MIB, CPQIDA-MIB): the same for HPE ProLiant. Storage needs Smart Array and,
+#               on some generations, the Agentless Management Service in Windows.
+# OIDs checked against the MIB files (LibreNMS copies), 13 Dec 2026. Hub 2.22.0. Power draw added in hub 2.34.0.
+modules:
+  dell_idrac:
+    walk:
+    - 1.3.6.1.4.1.674.10892.5.2
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.4
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.24
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.55
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.4
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.20
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.36
+    - 1.3.6.1.4.1.674.10892.5.4.700.20.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.700.20.1.6
+    - 1.3.6.1.4.1.674.10892.5.4.700.20.1.8
+    - 1.3.6.1.4.1.674.10892.5.4.700.12.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.700.12.1.6
+    - 1.3.6.1.4.1.674.10892.5.4.700.12.1.8
+    - 1.3.6.1.4.1.674.10892.5.4.600.12.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.600.12.1.8
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.130.1.1.38
+    - 1.3.6.1.4.1.674.10892.5.5.1.20.130.1.1.79
+    - 1.3.6.1.4.1.674.10892.5.4.600.50.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.600.50.1.7
+    - 1.3.6.1.4.1.674.10892.5.4.1100.50.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.1100.50.1.8
+    - 1.3.6.1.4.1.674.10892.5.4.1100.30.1.5
+    - 1.3.6.1.4.1.674.10892.5.4.600.30.1.6
+    - 1.3.6.1.4.1.674.10892.5.4.600.30.1.7
+    - 1.3.6.1.4.1.674.10892.5.4.600.30.1.8
+    metrics:
+    - name: dellGlobalSystemStatus
+      oid: 1.3.6.1.4.1.674.10892.5.2.1
+      type: gauge
+      help: 'Overall server health: 1 other, 2 unknown, 3 ok, 4 non-critical, 5 critical, 6 non-recoverable'
+    - name: dellGlobalStorageStatus
+      oid: 1.3.6.1.4.1.674.10892.5.2.3
+      type: gauge
+      help: Overall storage health (same scale)
+    - name: dellPhysicalDiskState
+      oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.4
+      type: gauge
+      help: 1 unknown, 2 ready, 3 online, 4 foreign, 5 offline, 6 blocked, 7 failed, 8 non-RAID, 9 removed, 10 read-only
+      indexes:
+      - labelname: physicalDiskNumber
+        type: gauge
+      lookups:
+      - labels:
+        - physicalDiskNumber
+        labelname: disk
+        oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.55
+        type: DisplayString
+    - name: dellPhysicalDiskStatus
+      oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.24
+      type: gauge
+      help: 'Disk health: 3 ok, 4 non-critical (e.g. predicted failure), 5 critical, 6 non-recoverable'
+      indexes:
+      - labelname: physicalDiskNumber
+        type: gauge
+      lookups:
+      - labels:
+        - physicalDiskNumber
+        labelname: disk
+        oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.4.1.55
+        type: DisplayString
+    - name: dellVirtualDiskState
+      oid: 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.4
+      type: gauge
+      help: 'RAID volume: 1 unknown, 2 online, 3 failed, 4 degraded'
+      indexes:
+      - labelname: virtualDiskNumber
+        type: gauge
+      lookups:
+      - labels:
+        - virtualDiskNumber
+        labelname: vdisk
+        oid: 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.36
+        type: DisplayString
+    - name: dellVirtualDiskStatus
+      oid: 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.20
+      type: gauge
+      help: 'RAID volume health: 3 ok, 4 non-critical, 5 critical'
+      indexes:
+      - labelname: virtualDiskNumber
+        type: gauge
+      lookups:
+      - labels:
+        - virtualDiskNumber
+        labelname: vdisk
+        oid: 1.3.6.1.4.1.674.10892.5.5.1.20.140.1.1.36
+        type: DisplayString
+    - name: dellAmperageReading
+      oid: 1.3.6.1.4.1.674.10892.5.4.600.30.1.6
+      type: gauge
+      help: Power / current probes. ptype 26 = whole server power in watts (probe "System Board Pwr Consumption"), 24 = per power supply watts, 23/25 = amps in tenths
+      indexes:
+      - labelname: amperageProbechassisIndex
+        type: gauge
+      - labelname: amperageProbeIndex
+        type: gauge
+      lookups:
+      - labels:
+        - amperageProbechassisIndex
+        - amperageProbeIndex
+        labelname: probe
+        oid: 1.3.6.1.4.1.674.10892.5.4.600.30.1.8
+        type: DisplayString
+      - labels:
+        - amperageProbechassisIndex
+        - amperageProbeIndex
+        labelname: ptype
+        oid: 1.3.6.1.4.1.674.10892.5.4.600.30.1.7
+        type: gauge
+    - name: dellTemperatureReading
+      oid: 1.3.6.1.4.1.674.10892.5.4.700.20.1.6
+      type: gauge
+      help: Temperature in tenths of a degree C
+      indexes:
+      - labelname: temperatureProbechassisIndex
+        type: gauge
+      - labelname: temperatureProbeIndex
+        type: gauge
+      lookups:
+      - labels:
+        - temperatureProbechassisIndex
+        - temperatureProbeIndex
+        labelname: probe
+        oid: 1.3.6.1.4.1.674.10892.5.4.700.20.1.8
+        type: DisplayString
+    - name: dellTemperatureStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.700.20.1.5
+      type: gauge
+      help: 3 ok, 4/7 warning, 5/8 critical, 6/9 non-recoverable, 10 failed
+      indexes:
+      - labelname: temperatureProbechassisIndex
+        type: gauge
+      - labelname: temperatureProbeIndex
+        type: gauge
+      lookups:
+      - labels:
+        - temperatureProbechassisIndex
+        - temperatureProbeIndex
+        labelname: probe
+        oid: 1.3.6.1.4.1.674.10892.5.4.700.20.1.8
+        type: DisplayString
+    - name: dellFanReading
+      oid: 1.3.6.1.4.1.674.10892.5.4.700.12.1.6
+      type: gauge
+      help: Fan speed in RPM
+      indexes:
+      - labelname: coolingDevicechassisIndex
+        type: gauge
+      - labelname: coolingDeviceIndex
+        type: gauge
+      lookups:
+      - labels:
+        - coolingDevicechassisIndex
+        - coolingDeviceIndex
+        labelname: fan
+        oid: 1.3.6.1.4.1.674.10892.5.4.700.12.1.8
+        type: DisplayString
+    - name: dellFanStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.700.12.1.5
+      type: gauge
+      help: 3 ok, 4/7 warning, 5/8 critical, 10 failed
+      indexes:
+      - labelname: coolingDevicechassisIndex
+        type: gauge
+      - labelname: coolingDeviceIndex
+        type: gauge
+      lookups:
+      - labels:
+        - coolingDevicechassisIndex
+        - coolingDeviceIndex
+        labelname: fan
+        oid: 1.3.6.1.4.1.674.10892.5.4.700.12.1.8
+        type: DisplayString
+    - name: dellPowerSupplyStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.600.12.1.5
+      type: gauge
+      help: 3 ok, 4 non-critical, 5 critical, 6 non-recoverable
+      indexes:
+      - labelname: powerSupplychassisIndex
+        type: gauge
+      - labelname: powerSupplyIndex
+        type: gauge
+      lookups:
+      - labels:
+        - powerSupplychassisIndex
+        - powerSupplyIndex
+        labelname: psu
+        oid: 1.3.6.1.4.1.674.10892.5.4.600.12.1.8
+        type: DisplayString
+    - name: dellControllerStatus
+      oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.1.1.38
+      type: gauge
+      help: 'RAID controller: 3 ok, 4 non-critical, 5 critical'
+      indexes:
+      - labelname: controllerNumber
+        type: gauge
+      lookups:
+      - labels:
+        - controllerNumber
+        labelname: controller
+        oid: 1.3.6.1.4.1.674.10892.5.5.1.20.130.1.1.79
+        type: DisplayString
+    - name: dellBatteryStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.600.50.1.5
+      type: gauge
+      help: 'Battery (CMOS/RAID): 3 ok, 4 non-critical, 5 critical'
+      indexes:
+      - labelname: systemBatteryChassisIndex
+        type: gauge
+      - labelname: systemBatteryIndex
+        type: gauge
+      lookups:
+      - labels:
+        - systemBatteryChassisIndex
+        - systemBatteryIndex
+        labelname: battery
+        oid: 1.3.6.1.4.1.674.10892.5.4.600.50.1.7
+        type: DisplayString
+    - name: dellMemoryStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.1100.50.1.5
+      type: gauge
+      help: 'Memory module: 3 ok, 4 non-critical, 5 critical'
+      indexes:
+      - labelname: memoryDevicechassisIndex
+        type: gauge
+      - labelname: memoryDeviceIndex
+        type: gauge
+      lookups:
+      - labels:
+        - memoryDevicechassisIndex
+        - memoryDeviceIndex
+        labelname: dimm
+        oid: 1.3.6.1.4.1.674.10892.5.4.1100.50.1.8
+        type: DisplayString
+    - name: dellProcessorStatus
+      oid: 1.3.6.1.4.1.674.10892.5.4.1100.30.1.5
+      type: gauge
+      help: 'Processor: 3 ok, 4 non-critical, 5 critical'
+      indexes:
+      - labelname: processorDevicechassisIndex
+        type: gauge
+      - labelname: processorDeviceIndex
+        type: gauge
+  hpe_ilo:
+    walk:
+    - 1.3.6.1.4.1.232.6.1.3
+    - 1.3.6.1.4.1.232.6.2.6.1
+    - 1.3.6.1.4.1.232.3.1.3
+    - 1.3.6.1.4.1.232.6.2.6.8.1.3
+    - 1.3.6.1.4.1.232.6.2.6.8.1.4
+    - 1.3.6.1.4.1.232.6.2.6.8.1.5
+    - 1.3.6.1.4.1.232.6.2.6.8.1.6
+    - 1.3.6.1.4.1.232.6.2.6.7.1.3
+    - 1.3.6.1.4.1.232.6.2.6.7.1.9
+    - 1.3.6.1.4.1.232.6.2.9.3.1.4
+    - 1.3.6.1.4.1.232.6.2.9.3.1.7
+    - 1.3.6.1.4.1.232.3.2.2.1.1.6
+    - 1.3.6.1.4.1.232.3.2.3.1.1.4
+    - 1.3.6.1.4.1.232.3.2.3.1.1.11
+    - 1.3.6.1.4.1.232.3.2.5.1.1.6
+    - 1.3.6.1.4.1.232.3.2.5.1.1.37
+    - 1.3.6.1.4.1.232.3.2.5.1.1.64
+    - 1.3.6.1.4.1.232.3.2.2.2.1.6
+    - 1.3.6.1.4.1.232.6.2.14.13.1.13
+    - 1.3.6.1.4.1.232.6.2.14.13.1.20
+    metrics:
+    - name: hpHealthCondition
+      oid: 1.3.6.1.4.1.232.6.1.3
+      type: gauge
+      help: 'Overall server health: 1 other, 2 ok, 3 degraded, 4 failed'
+    - name: hpThermalCondition
+      oid: 1.3.6.1.4.1.232.6.2.6.1
+      type: gauge
+      help: 'Overall temperature/fans: 2 ok, 3 degraded, 4 failed'
+    - name: hpStorageCondition
+      oid: 1.3.6.1.4.1.232.3.1.3
+      type: gauge
+      help: 'Overall Smart Array storage: 2 ok, 3 degraded, 4 failed'
+    - name: hpTemperatureCelsius
+      oid: 1.3.6.1.4.1.232.6.2.6.8.1.4
+      type: gauge
+      help: Temperature in C
+      indexes:
+      - labelname: cpqHeTemperatureChassis
+        type: gauge
+      - labelname: cpqHeTemperatureIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqHeTemperatureChassis
+        - cpqHeTemperatureIndex
+        labelname: locale
+        oid: 1.3.6.1.4.1.232.6.2.6.8.1.3
+        type: gauge
+    - name: hpTemperatureThreshold
+      oid: 1.3.6.1.4.1.232.6.2.6.8.1.5
+      type: gauge
+      help: Shutdown threshold in C
+      indexes:
+      - labelname: cpqHeTemperatureChassis
+        type: gauge
+      - labelname: cpqHeTemperatureIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqHeTemperatureChassis
+        - cpqHeTemperatureIndex
+        labelname: locale
+        oid: 1.3.6.1.4.1.232.6.2.6.8.1.3
+        type: gauge
+    - name: hpTemperatureCondition
+      oid: 1.3.6.1.4.1.232.6.2.6.8.1.6
+      type: gauge
+      help: 2 ok, 3 degraded, 4 failed
+      indexes:
+      - labelname: cpqHeTemperatureChassis
+        type: gauge
+      - labelname: cpqHeTemperatureIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqHeTemperatureChassis
+        - cpqHeTemperatureIndex
+        labelname: locale
+        oid: 1.3.6.1.4.1.232.6.2.6.8.1.3
+        type: gauge
+    - name: hpFanCondition
+      oid: 1.3.6.1.4.1.232.6.2.6.7.1.9
+      type: gauge
+      help: 2 ok, 3 degraded, 4 failed
+      indexes:
+      - labelname: cpqHeFltTolFanChassis
+        type: gauge
+      - labelname: cpqHeFltTolFanIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqHeFltTolFanChassis
+        - cpqHeFltTolFanIndex
+        labelname: locale
+        oid: 1.3.6.1.4.1.232.6.2.6.7.1.3
+        type: gauge
+    - name: hpPowerSupplyCondition
+      oid: 1.3.6.1.4.1.232.6.2.9.3.1.4
+      type: gauge
+      help: 2 ok, 3 degraded, 4 failed
+      indexes:
+      - labelname: cpqHeFltTolPowerSupplyChassis
+        type: gauge
+      - labelname: cpqHeFltTolPowerSupplyBay
+        type: gauge
+    - name: hpPowerSupplyWattsUsed
+      oid: 1.3.6.1.4.1.232.6.2.9.3.1.7
+      type: gauge
+      help: Watts currently drawn through each power supply (add them up for the server)
+      indexes:
+      - labelname: cpqHeFltTolPowerSupplyChassis
+        type: gauge
+      - labelname: cpqHeFltTolPowerSupplyBay
+        type: gauge
+    - name: hpArrayControllerCondition
+      oid: 1.3.6.1.4.1.232.3.2.2.1.1.6
+      type: gauge
+      help: 2 ok, 3 degraded, 4 failed
+      indexes:
+      - labelname: cpqDaCntlrIndex
+        type: gauge
+    - name: hpLogicalDriveStatus
+      oid: 1.3.6.1.4.1.232.3.2.3.1.1.4
+      type: gauge
+      help: 'RAID volume: 2 ok, 3 failed, 5 recovering, 6 ready for rebuild, 7 rebuilding, ...'
+      indexes:
+      - labelname: cpqDaLogDrvCntlrIndex
+        type: gauge
+      - labelname: cpqDaLogDrvIndex
+        type: gauge
+    - name: hpLogicalDriveCondition
+      oid: 1.3.6.1.4.1.232.3.2.3.1.1.11
+      type: gauge
+      help: 'RAID volume: 2 ok, 3 degraded, 4 failed'
+      indexes:
+      - labelname: cpqDaLogDrvCntlrIndex
+        type: gauge
+      - labelname: cpqDaLogDrvIndex
+        type: gauge
+    - name: hpPhysicalDriveStatus
+      oid: 1.3.6.1.4.1.232.3.2.5.1.1.6
+      type: gauge
+      help: 2 ok, 3 failed, 4 predictive failure, 8 SSD worn out
+      indexes:
+      - labelname: cpqDaPhyDrvCntlrIndex
+        type: gauge
+      - labelname: cpqDaPhyDrvIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqDaPhyDrvCntlrIndex
+        - cpqDaPhyDrvIndex
+        labelname: disk
+        oid: 1.3.6.1.4.1.232.3.2.5.1.1.64
+        type: DisplayString
+    - name: hpPhysicalDriveCondition
+      oid: 1.3.6.1.4.1.232.3.2.5.1.1.37
+      type: gauge
+      help: 2 ok, 3 degraded, 4 failed
+      indexes:
+      - labelname: cpqDaPhyDrvCntlrIndex
+        type: gauge
+      - labelname: cpqDaPhyDrvIndex
+        type: gauge
+      lookups:
+      - labels:
+        - cpqDaPhyDrvCntlrIndex
+        - cpqDaPhyDrvIndex
+        labelname: disk
+        oid: 1.3.6.1.4.1.232.3.2.5.1.1.64
+        type: DisplayString
+    - name: hpCacheBattery
+      oid: 1.3.6.1.4.1.232.3.2.2.2.1.6
+      type: gauge
+      help: 'RAID cache battery: 2 ok, 3 recharging, 4 failed, 5 degraded, 6 not present, 7 capacitor failed'
+      indexes:
+      - labelname: cpqDaAccelCntlrIndex
+        type: gauge
+    - name: hpMemoryCondition
+      oid: 1.3.6.1.4.1.232.6.2.14.13.1.20
+      type: gauge
+      help: 'Memory module: 2 ok, 3/4 degraded'
+      indexes:
+      - labelname: cpqHeResMem2Module
+        type: gauge
+      lookups:
+      - labels:
+        - cpqHeResMem2Module
+        labelname: dimm
+        oid: 1.3.6.1.4.1.232.6.2.14.13.1.13
+        type: DisplayString

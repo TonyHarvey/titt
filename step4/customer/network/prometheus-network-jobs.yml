@@ -1,0 +1,68 @@
+# In the CUSTOMER's /etc/prometheus/prometheus.yml, ADD these three blocks under scrape_configs
+# (next to the "windows" and "linux" jobs). Targets live in /etc/prometheus/targets-network/.
+  - job_name: "network_ping"
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [icmp]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets-network/ping-*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+      - target_label: __address__
+        replacement: "127.0.0.1:9115"
+
+  - job_name: "network_http"
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets-network/http-*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+      - target_label: __address__
+        replacement: "127.0.0.1:9115"
+
+  - job_name: "snmp"
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    metrics_path: /snmp
+    params:
+      auth: [draytek]
+      module: [if_mib]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets-network/snmp-*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+      - target_label: __address__
+        replacement: "127.0.0.1:9116"
+    metric_relabel_configs:
+      # Marks the router's internet connections (WAN1, WAN2, LTE/5G) with wan="yes".
+      # If a WAN port has a different name on your router, add it to this pattern.
+      - source_labels: [ifDescr]
+        regex: "(?i)(wan|lte|5g|nr).*"
+        target_label: wan
+        replacement: "yes"
+      # Skip the many internal interfaces we never show (VLANs, tunnels, loopback) to save space.
+      - source_labels: [__name__]
+        regex: "if(In|Out)(Discards|UcastPkts|NUcastPkts|UnknownProtos|QLen|MulticastPkts|BroadcastPkts)|ifHC(In|Out)(Ucast|Multicast|Broadcast)Pkts"
+        action: drop

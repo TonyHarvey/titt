@@ -1,0 +1,48 @@
+# Proposed prometheus.yml for the customer site (step 1 draft)
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  # Tags every metric and alert from this site with the customer.
+  # Needed later so the central hub can tell customers apart.
+  external_labels:
+    customer: "CHANGE-ME"      # e.g. the customer's short name
+    site: "main"
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["192.168.60.22:9093"]
+
+rule_files:
+  - "alert_rules.yml"
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["192.168.60.21:9090"]
+
+  - job_name: "alertmanager"
+    static_configs:
+      - targets: ["192.168.60.22:9093"]
+
+  # One job for all Windows machines (windows_exporter on 9182).
+  # Grouping them means one set of alert rules covers every machine.
+  - job_name: "windows"
+    static_configs:
+      - targets: ["BWLHV003:9182", "BWLHV004:9182"]
+        labels:
+          role: "hyperv-host"
+      # Add the virtual servers here once windows_exporter is installed on them
+      # - targets: ["SERVER1:9182", "SERVER2:9182"]
+      #   labels:
+      #     role: "server"
+      # PCs/laptops (laptops will often be offline, so they get softer alert rules)
+      # - targets: ["PC1:9182", "LAPTOP1:9182"]
+      #   labels:
+      #     role: "workstation"
+    relabel_configs:
+      # Show "BWLHV003" instead of "BWLHV003:9182" in alerts
+      - source_labels: [__address__]
+        regex: "([^:]+):\\d+"
+        target_label: instance
+        replacement: "$1"

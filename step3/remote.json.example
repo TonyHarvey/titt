@@ -1,0 +1,12 @@
+{
+  "bwl": {
+    "subnet_prefix": ["192.168.60.", "192.168.70."],
+    "username": "BWL\\SvcAccount",
+    "password_file": "/etc/alert-assistant/bwl-winrm.pass",
+    "never_together": [["BWLHV003", "BWLHV004"], ["BWLDC001", "BWLDC-2k25"]],
+    "exclude": ["BWLDC001", "BWLDC-2k25"],
+    "agent_installer": "\\\\brightwell.local\\Data\\Shared\\IT\\step4-agent-windows\\agent\\Install-Monitoring.ps1",
+    "agent_args": "-PrometheusIP 192.168.60.21 -EnableRemoteUpdates",
+    "spp_path": "\\\\brightwell.local\\Data\\Shared\\IT\\Firmware\\SPP-Gen10"
+  }
+}

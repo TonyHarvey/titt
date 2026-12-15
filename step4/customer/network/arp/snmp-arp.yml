@@ -1,0 +1,16 @@
+# snmp_exporter module "arp": the router's ARP table (which IP has which MAC address), standard IP-MIB.
+# Used by the hub's "new device on the network" alert (hub 2.15.0).
+modules:
+  arp:
+    walk:
+      - 1.3.6.1.2.1.4.22.1.2
+    metrics:
+      - name: ipNetToMediaPhysAddress
+        oid: 1.3.6.1.2.1.4.22.1.2
+        type: PhysAddress48
+        help: MAC address of each IP the router has seen recently (ARP table)
+        indexes:
+          - labelname: ipNetToMediaIfIndex
+            type: gauge
+          - labelname: ipNetToMediaNetAddress
+            type: InetAddressIPv4

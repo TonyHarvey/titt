@@ -1,0 +1,186 @@
+# Proposed alert_rules.yml (step 1 draft) - written for windows_exporter 0.32.2
+# Severities: critical / warning / info  (your old rule used "high", which
+# Alertmanager's suppression and repeat settings don't recognise)
+
+groups:
+  - name: availability
+    rules:
+      - alert: MachineDown
+        expr: up{job="windows", role!="workstation"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is not responding"
+          description: "Prometheus has not been able to reach {{ $labels.instance }} ({{ $labels.role }}) for 5 minutes. The machine may be off, crashed, or the windows_exporter service may have stopped."
+
+      - alert: WorkstationOfflineForDays
+        expr: up{job="windows", role="workstation"} == 0
+        for: 3d
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} has been offline for 3+ days"
+          description: "Laptops/PCs are often off, so this only fires after 3 days. It may be lost, broken, or no longer in use."
+
+  - name: windows_disk
+    rules:
+      - alert: DiskSpaceLow
+        expr: |
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is {{ $value | printf \"%.0f\" }}% full"
+          description: "Drive {{ $labels.volume }} on {{ $labels.instance }} is over 90% full."
+
+      - alert: DiskSpaceCritical
+        expr: |
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 97
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is almost full ({{ $value | printf \"%.0f\" }}%)"
+          description: "Drive {{ $labels.volume }} on {{ $labels.instance }} is over 97% full. Services may start failing."
+
+      # Preventative: warns days before the disk actually fills
+      - alert: DiskWillFillWithin7Days
+        expr: |
+          predict_linear(windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}[24h], 7 * 24 * 3600) < 0
+          and
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 70
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is on track to fill within 7 days"
+          description: "Based on the last 24 hours of growth, drive {{ $labels.volume }} on {{ $labels.instance }} will run out of space within a week."
+
+  - name: windows_resources
+    rules:
+      - alert: HighCpuUsage
+        expr: 100 - avg by (instance) (rate(windows_cpu_time_seconds_total{mode="idle"}[5m])) * 100 > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU has been above 90% for 15 minutes"
+          description: "Sustained high CPU on {{ $labels.instance }} (currently {{ $value | printf \"%.0f\" }}%)."
+
+      - alert: LowMemory
+        expr: |
+          100 * windows_memory_available_bytes
+            / on (instance) windows_memory_physical_total_bytes
+          < 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has less than 10% memory free"
+          description: "Only {{ $value | printf \"%.0f\" }}% of RAM is available on {{ $labels.instance }}."
+
+  # Remove this group if you never plan to monitor Linux machines with node_exporter
+  - name: linux_disk
+    rules:
+      - alert: LinuxDiskSpaceLow
+        expr: (node_filesystem_avail_bytes * 100) / node_filesystem_size_bytes < 10 and on (instance, device, mountpoint) node_filesystem_readonly == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.mountpoint }} has less than 10% free"
+          description: "The partition {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 10% free space left."
+
+  - name: windows_services
+    rules:
+      # Watch-list of services that matter. Windows has many "automatic" services
+      # that stop normally (Google/Edge updaters, sppsvc...), so a blanket rule would be noisy.
+      - alert: ImportantServiceStopped
+        expr: |
+          windows_service_state{state="running",
+            service=~"vmms|vmcompute|aakore|HvVmWatcher|W32Time|Dnscache|EventLog|LanmanServer|WinRM"} == 0
+          and on (instance, service)
+          windows_service_start_mode{start_mode=~"auto|boot|system"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: service {{ $labels.service }} is not running"
+          description: "Service {{ $labels.service }} on {{ $labels.instance }} is set to start automatically but has not been running for 5 minutes."
+
+  - name: windows_system
+    rules:
+      - alert: MachineRebooted
+        expr: time() - windows_system_boot_time_timestamp < 900
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} restarted in the last 15 minutes"
+          description: "If this wasn't planned (e.g. updates), check the System event log for the cause."
+
+      - alert: NotRebootedIn60Days
+        expr: (time() - windows_system_boot_time_timestamp) / 86400 > 60
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} hasn't restarted in {{ $value | printf \"%.0f\" }} days"
+          description: "Long uptime usually means Windows updates are installed but not applied."
+
+  - name: hyperv
+    rules:
+      # If a VM is meant to be switched off, add it to the vm!~ list
+      - alert: HyperVVmNotRunning
+        expr: windows_hyperv_vm_state{state="running", vm!~"EXAMPLE-OFF-VM"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM {{ $labels.vm }} on {{ $labels.instance }} is not running"
+          description: "Hyper-V reports virtual machine {{ $labels.vm }} is no longer in the running state."
+
+      - alert: HyperVManagementBroken
+        expr: windows_hyperv_wmi_health == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Hyper-V management is not responding on {{ $labels.instance }}"
+          description: "The Hyper-V WMI service is broken or hung. VMs may still run, but they can't be managed or backed up."
+
+  - name: windows_updates
+    rules:
+      - alert: UpdatePendingOver14Days
+        expr: |
+          ((time() - windows_update_pending_published_timestamp) / 86400 > 14)
+          * on (instance, id, revision) group_left (title, category, severity)
+          windows_update_pending_info{deployment_action="installation"}
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: update waiting {{ $value | printf \"%.0f\" }} days"
+          description: "{{ $labels.title }} ({{ $labels.category }}) was released over 14 days ago and still isn't installed."
+
+      - alert: NoUpdatesInstalledIn45Days
+        expr: (time() - windows_update_last_installation_success_timestamp_seconds) / 86400 > 45
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} hasn't installed updates in {{ $value | printf \"%.0f\" }} days"
+          description: "Windows Update has not successfully installed anything for over 45 days."
+
+      - alert: UpdateCheckFailing
+        expr: (time() - windows_update_last_search_success_timestamp_seconds) / 86400 > 7
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} hasn't checked for updates in 7+ days"
+          description: "Windows Update searches are failing. Check the Windows Update service and internet/WSUS access."

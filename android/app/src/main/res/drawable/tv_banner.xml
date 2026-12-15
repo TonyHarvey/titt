@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180 TV home-screen banner: Pulse T and "TITT" on ink -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#101828" android:pathData="M0,0H320V180H0Z" />
+    <group android:translateX="40" android:translateY="58">
+        <path android:fillColor="#00000000" android:strokeColor="#2DD4BF" android:strokeWidth="5" android:strokeLineCap="round"
+            android:strokeLineJoin="round" android:pathData="M4,16H15L18,8 22,24 25,16H40" />
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="6" android:strokeLineCap="round"
+            android:pathData="M22,24V58" />
+    </group>
+    <group android:translateX="110" android:translateY="62">
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="9" android:strokeLineCap="round"
+            android:pathData="M4,4H40M22,4V56 M62,4V56 M84,4H120M102,4V56 M142,4H178M160,4V56" />
+    </group>
+</vector>

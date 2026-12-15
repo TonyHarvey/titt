@@ -1,0 +1,43 @@
+# Monitoring hub in Docker (hub 2.31.0). hub-install.sh --docker writes this folder and starts it.
+# By hand: put the step3 folder in ./build/step3, copy build/step3/docker/answers.example.sh to ./setup/answers.sh
+# and fill it in, then:  docker compose up -d --build   (setup/answers.sh is deleted after the first start)
+services:
+  hub:
+    build:
+      context: ./build
+      dockerfile: step3/docker/Dockerfile
+    image: monitoring-hub:local
+    container_name: monitoring-hub
+    hostname: monitoring-hub
+    init: true
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]          # WireGuard and routes to customer sites
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    ports:
+      - "8080:8080"               # hub web page
+      - "8443:8443"               # hub web page (HTTPS)
+      - "9090:9090"               # Prometheus: sites on your own network send their data here
+      - "51820:51820/udp"         # WireGuard: forward this on your router for sites over the internet
+    volumes:
+      - ./setup:/setup
+      - hub-etc:/etc/alert-assistant
+      - hub-state:/var/lib/alert-assistant
+      - hub-app:/opt/alert-assistant
+      - hub-backups:/var/backups/monitoring-hub
+      - prom-etc:/etc/prometheus
+      - prom-data:/var/lib/prometheus
+      - am-etc:/etc/alertmanager
+      - am-data:/var/lib/alertmanager
+      - wireguard:/etc/wireguard
+volumes:
+  hub-etc:
+  hub-state:
+  hub-app:
+  hub-backups:
+  prom-etc:
+  prom-data:
+  am-etc:
+  am-data:
+  wireguard:

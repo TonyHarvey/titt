@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.TITT" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#101828</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowBackground">@color/paper</item>
+    </style>
+    <color name="paper">#F6F7F9</color>
+    <color name="ink">#101828</color>
+    <color name="teal">#14B8A6</color>
+</resources>

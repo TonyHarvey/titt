@@ -1,0 +1,32 @@
+# Replaces the step 2 hub_rules.yml
+groups:
+  - name: hub
+    rules:
+      - alert: CustomerSiteSilent
+        expr: |
+          group by (customer) (present_over_time(up{job="prometheus"}[2h]))
+          unless
+          group by (customer) (up{job="prometheus"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No data from customer {{ $labels.customer }} for 10+ minutes"
+          description: "The hub has stopped receiving metrics from {{ $labels.customer }}. Their internet, power, VPN link or Prometheus container may be down."
+
+      - alert: AlertAssistantDown
+        expr: up{job="alert-assistant"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The AI alert assistant on the hub is down"
+          description: "Alerts are not being turned into emails. Check: systemctl status alert-assistant; journalctl -u alert-assistant -n 50"
+
+      - alert: AlertAssistantFailing
+        expr: increase(alert_assistant_email_failed_total[1h]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The AI alert assistant failed to send an alert email"
+          description: "Check journalctl -u alert-assistant -n 50 (often an SMTP password problem)."

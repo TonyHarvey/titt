@@ -1,0 +1,4 @@
+# /etc/prometheus/targets/workstations.yml  - PCs and laptops
+- targets: ["PC1:9182", "LAPTOP1:9182"]
+  labels:
+    role: workstation

@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitoring hub: add a customer (VPN peer, hub login, remote.json, site installer)
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+User=root
+Environment=STATE_DIR=/var/lib/alert-assistant
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python onboard.py --root
+TimeoutStartSec=5min

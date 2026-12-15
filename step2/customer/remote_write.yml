@@ -1,0 +1,10 @@
+# Add to the customer's prometheus.yml (top level, alongside scrape_configs).
+# Make sure global.external_labels.customer matches the name used in add-customer.sh.
+remote_write:
+  - url: "http://10.99.0.1:9090/api/v1/write"
+    basic_auth:
+      username: "CUSTOMER-NAME"
+      password_file: /etc/prometheus/hub_password
+    queue_config:
+      max_samples_per_send: 2000
+    # If the link drops, Prometheus buffers ~2h on disk and catches up afterwards.

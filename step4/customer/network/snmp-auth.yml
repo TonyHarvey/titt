@@ -1,0 +1,7 @@
+# SNMP login for the DrayTek routers. Keep this file private (root:probes, 640).
+# Replace CHANGE-ME with the "Get Community" you set on BOTH routers
+# (System Maintenance >> SNMP). Don't use "public".
+auths:
+  draytek:
+    version: 2
+    community: CHANGE-ME

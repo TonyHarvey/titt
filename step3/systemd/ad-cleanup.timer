@@ -1,0 +1,7 @@
+[Unit]
+Description=Run the AD clean-up daily at 06:45
+[Timer]
+OnCalendar=*-*-* 06:45:00
+Persistent=true
+[Install]
+WantedBy=timers.target

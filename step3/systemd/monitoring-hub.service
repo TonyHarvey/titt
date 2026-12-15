@@ -1,0 +1,16 @@
+[Unit]
+Description=Monitoring hub (web page, alert emails and scheduled jobs in one service)
+After=network-online.target prometheus.service
+[Service]
+Environment=TZ=Europe/London
+User=alert-assistant
+StateDirectory=alert-assistant
+EnvironmentFile=/etc/alert-assistant/config.env
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python hub_main.py
+Restart=always
+RestartSec=5
+# jobs run as child processes; stop them with the hub
+KillMode=control-group
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+# Add under the existing remote_write entry in the CUSTOMER's prometheus.yml.
+# Stops the site's own alert series being copied to the hub (the hub works
+# out alerts itself, so copies would double-count in the weekly report).
+    write_relabel_configs:
+      - source_labels: [__name__]
+        regex: "ALERTS|ALERTS_FOR_STATE"
+        action: drop

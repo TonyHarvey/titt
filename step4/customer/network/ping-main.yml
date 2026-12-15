@@ -1,0 +1,11 @@
+# Main office internet tests (pinged every 30 s from this container, through the main DrayTek).
+- targets: ["1.1.1.1", "8.8.8.8"]
+  labels:
+    kind: internet
+    site: main
+# The main router itself (if this fails, the problem is inside the office network, not the internet).
+- targets: ["192.168.60.99"]
+  labels:
+    kind: router
+    site: main
+    name: BWL-ROUTER-MAIN

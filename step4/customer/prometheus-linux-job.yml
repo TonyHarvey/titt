@@ -1,0 +1,15 @@
+# In the CUSTOMER's /etc/prometheus/prometheus.yml, ADD this block under scrape_configs
+# (next to the "windows" job). Linux/Proxmox hosts are listed in /etc/prometheus/targets-linux/*.yml.
+  - job_name: "linux"
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets-linux/*.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):\\d+"
+        target_label: instance
+        replacement: "$1"
+      # A "name" label in the target file overrides the IP as the machine name.
+      - source_labels: [name]
+        regex: "(.+)"
+        target_label: instance
+        replacement: "$1"

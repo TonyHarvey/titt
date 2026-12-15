@@ -1,0 +1,947 @@
+# Hub copy of the customer alert rules (windows_exporter 0.32.2).
+# Runs on the hub against data from ALL customers; every alert carries `customer`.
+# Put in /etc/prometheus/rules/ on the hub.
+# Severities: critical / warning / info  (your old rule used "high", which
+# Alertmanager's suppression and repeat settings don't recognise)
+
+groups:
+  - name: availability
+    rules:
+      - alert: MachineDown
+        # machines marked "switched off on purpose" (hub 2.52.0, expected_off.py) are left out
+        expr: |
+          up{job="windows", role!="workstation"} == 0
+          unless on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]), "instance", "$1", "machine", "(.*)")
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} is not responding"
+          description: "Prometheus has not been able to reach {{ $labels.instance }} ({{ $labels.role }}) for 5 minutes. The machine may be off, crashed, or the windows_exporter service may have stopped."
+
+      - alert: WorkstationOfflineForDays
+        expr: |
+          up{job="windows", role="workstation"} == 0
+          unless on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]), "instance", "$1", "machine", "(.*)")
+        for: 3d
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} has been offline for 3+ days"
+          description: "Laptops/PCs are often off, so this only fires after 3 days. It may be lost, broken, or no longer in use."
+
+      # Marked "switched off on purpose" with a reminder after 1 day (Machine > Fix it). One rule per choice
+      # because "for" can't come from a metric; the value of monitoring_hub_switched_off_ok picks the rule.
+      - alert: SwitchedOffLongerThanUsual
+        expr: |
+          up{job=~"windows|linux|pve"} == 0
+          and on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]) == 1, "instance", "$1", "machine", "(.*)")
+        for: 1d
+        labels:
+          severity: warning
+          reminder_days: "1"
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been switched off for over 1 day"
+          description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 1 day. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+      # Marked "switched off on purpose" with a reminder after 3 days (Machine > Fix it). One rule per choice
+      # because "for" can't come from a metric; the value of monitoring_hub_switched_off_ok picks the rule.
+      - alert: SwitchedOffLongerThanUsual
+        expr: |
+          up{job=~"windows|linux|pve"} == 0
+          and on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]) == 3, "instance", "$1", "machine", "(.*)")
+        for: 3d
+        labels:
+          severity: warning
+          reminder_days: "3"
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been switched off for over 3 days"
+          description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 3 days. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+      # Marked "switched off on purpose" with a reminder after 7 days (Machine > Fix it). One rule per choice
+      # because "for" can't come from a metric; the value of monitoring_hub_switched_off_ok picks the rule.
+      - alert: SwitchedOffLongerThanUsual
+        expr: |
+          up{job=~"windows|linux|pve"} == 0
+          and on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]) == 7, "instance", "$1", "machine", "(.*)")
+        for: 7d
+        labels:
+          severity: warning
+          reminder_days: "7"
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been switched off for over 7 days"
+          description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 7 days. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+      # Marked "switched off on purpose" with a reminder after 14 days (Machine > Fix it). One rule per choice
+      # because "for" can't come from a metric; the value of monitoring_hub_switched_off_ok picks the rule.
+      - alert: SwitchedOffLongerThanUsual
+        expr: |
+          up{job=~"windows|linux|pve"} == 0
+          and on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]) == 14, "instance", "$1", "machine", "(.*)")
+        for: 14d
+        labels:
+          severity: warning
+          reminder_days: "14"
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been switched off for over 14 days"
+          description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 14 days. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+      # Marked "switched off on purpose" with a reminder after 30 days (Machine > Fix it). One rule per choice
+      # because "for" can't come from a metric; the value of monitoring_hub_switched_off_ok picks the rule.
+      - alert: SwitchedOffLongerThanUsual
+        expr: |
+          up{job=~"windows|linux|pve"} == 0
+          and on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]) == 30, "instance", "$1", "machine", "(.*)")
+        for: 30d
+        labels:
+          severity: warning
+          reminder_days: "30"
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} has been switched off for over 30 days"
+          description: "It's marked as switched off on purpose, with a reminder if it stays off for more than 30 days. Check it's meant to still be off, or that it hasn't failed to start. Change the reminder on its Fix it tab (Linux and Proxmox hosts: Settings > Ignored alerts)."
+
+  - name: windows_disk
+    rules:
+      - alert: DiskSpaceLow
+        expr: |
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is {{ $value | printf \"%.0f\" }}% full"
+          description: "Drive {{ $labels.volume }} on {{ $labels.instance }} is over 90% full."
+
+      - alert: DiskSpaceCritical
+        expr: |
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 97
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is almost full ({{ $value | printf \"%.0f\" }}%)"
+          description: "Drive {{ $labels.volume }} on {{ $labels.instance }} is over 97% full. Services may start failing."
+
+      # Preventative: warns days before the disk actually fills
+      - alert: DiskWillFillWithin7Days
+        expr: |
+          predict_linear(windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}[24h], 7 * 24 * 3600) < 0
+          and
+          100 - 100 * (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+                       / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}) > 70
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is on track to fill within 7 days"
+          description: "Based on the last 24 hours of growth, drive {{ $labels.volume }} on {{ $labels.instance }} will run out of space within a week."
+
+      - alert: WindowsDiskFailing
+        expr: monitoring_physical_disk_healthy == 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: disk {{ $labels.disk }} is not healthy ({{ $labels.status }})"
+          description: "Windows reports this physical disk as unhealthy or failing. Make sure the backup is current today and plan to replace the disk. On servers with a RAID controller (bus RAID), also check the iDRAC/iLO, where the individual drives are shown."
+
+      - alert: WindowsDiskSmartWarning
+        expr: monitoring_disk_smart_predict_failure == 1
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: a disk predicts its own failure (SMART)"
+          description: "The drive's SMART self-test says it is likely to fail soon. Back up now and replace it; don't wait for it to die."
+
+      - alert: SSDWornOut
+        expr: monitoring_physical_disk_wear_percent >= 90
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: SSD {{ $labels.disk }} has used {{ $value }}% of its rated life"
+          description: "The SSD is near the end of its rated writes. Plan a replacement in the next few months and keep backups current."
+
+  # hub 2.23.0 / agent 1.4.0: wear trends, crashes
+  - name: pc_health
+    rules:
+      - alert: SSDWearingOutSoon
+        expr: (predict_linear(monitoring_physical_disk_wear_percent[30d], 90 * 86400) >= 100) and (monitoring_physical_disk_wear_percent < 90)
+        for: 1d
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: SSD {{ $labels.disk }} will be worn out within about 3 months"
+          description: "At its current rate of writing, this SSD reaches 100% wear in under 90 days. Order a replacement and plan the swap (clone it, or reinstall) before it gets there."
+
+      - alert: DiskErrorsGrowing
+        expr: delta(monitoring_physical_disk_errors{type=~".*Uncorrected"}[1d]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: disk {{ $labels.disk }} is getting read/write errors it can't correct"
+          description: "The disk's own error count went up today. Data on it may already be damaged and it's likely to fail. Check the backups worked, then replace the disk."
+
+      - alert: LaptopBatteryWorn
+        expr: monitoring_battery_health_percent < 50
+        for: 1d
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }}: laptop battery holds only {{ $value | printf \"%.0f\" }}% of its original charge"
+          description: "It won't last long away from the charger. Replace the battery (or the laptop if it's old)."
+
+      - alert: RepeatedBlueScreens
+        expr: sum by (customer, instance) (monitoring_bugcheck_30d) >= 3
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value }} blue screens in the last 30 days"
+          description: "The machine keeps crashing. Its Health tab > Crashes says what the error code usually means and what to do (driver, RAM, disk or overheating)."
+
+      - alert: AppKeepsCrashing
+        expr: monitoring_app_crash_30d{kind="crash"} >= 15
+        for: 6h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.app }} has crashed {{ $value }} times in 30 days"
+          description: "Faulting module {{ $labels.module }}. The machine's Health tab > Crashes suggests the likely cause; usually updating or repairing the app (or its add-ins) fixes it."
+
+  - name: windows_resources
+    rules:
+      - alert: HighCpuUsage
+        expr: 100 - avg by (customer, instance) (rate(windows_cpu_time_seconds_total{mode="idle"}[5m])) * 100 > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU has been above 90% for 15 minutes"
+          description: "Sustained high CPU on {{ $labels.instance }} (currently {{ $value | printf \"%.0f\" }}%)."
+
+      - alert: LowMemory
+        expr: |
+          100 * windows_memory_available_bytes
+            / on (customer, instance) windows_memory_physical_total_bytes
+          < 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has less than 10% memory free"
+          description: "Only {{ $value | printf \"%.0f\" }}% of RAM is available on {{ $labels.instance }}."
+
+      # agent 1.6.2 (pagefile collector): the page file is Windows' swap
+      - alert: WindowsPageFileNearlyFull
+        expr: |
+          100 * (1 - sum by (customer, instance) (windows_pagefile_free_bytes)
+            / sum by (customer, instance) (windows_pagefile_limit_bytes > 0))
+          > 90
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} page file is {{ $value | printf \"%.0f\" }}% full"
+          description: "The page file (Windows' swap on disk) is nearly full, so {{ $labels.instance }} is short of memory and slow, and programs may fail with 'out of memory'. Look at the top memory users (Machine > Health). Closing or restarting the biggest one usually fixes it; if it keeps happening, the machine needs more RAM. A page file set to a small fixed size makes this happen sooner: 'System managed size' lets Windows grow it."
+
+  - name: windows_services
+    rules:
+      # Watch-list of services that matter. Windows has many "automatic" services
+      # that stop normally (Google/Edge updaters, sppsvc...), so a blanket rule would be noisy.
+      - alert: ImportantServiceStopped
+        expr: |
+          windows_service_state{state="running",
+            service=~"vmms|vmcompute|aakore|HvVmWatcher|W32Time|Dnscache|EventLog|LanmanServer|WinRM|NTDS|DNS|Netlogon|Kdc|DFSR|ADWS|windows_exporter"} == 0
+          and on (customer, instance, service)
+          windows_service_start_mode{start_mode=~"auto|boot|system"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: service {{ $labels.service }} is not running"
+          description: "Service {{ $labels.service }} on {{ $labels.instance }} is set to start automatically but has not been running for 5 minutes."
+
+  - name: windows_system
+    rules:
+      - alert: MachineRebooted
+        expr: time() - windows_system_boot_time_timestamp < 900
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} restarted in the last 15 minutes"
+          description: "If this wasn't planned (e.g. updates), check the System event log for the cause."
+
+      - alert: NotRebootedIn60Days
+        expr: (time() - windows_system_boot_time_timestamp) / 86400 > 60
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} hasn't restarted in {{ $value | printf \"%.0f\" }} days"
+          description: "Long uptime usually means Windows updates are installed but not applied."
+
+  - name: hyperv
+    rules:
+      # VMs that are meant to be off: mark them (or their host) "switched off on purpose" on the host's Fix it tab
+      # (hub 2.55.0, expected_off.py publishes monitoring_hub_guest_off_ok). Don't edit this file (updates overwrite it).
+      - alert: HyperVVmNotRunning
+        expr: |
+          windows_hyperv_vm_state{state="running"} == 0
+          unless on (customer, instance, vm) label_replace(label_replace(last_over_time(monitoring_hub_guest_off_ok[15m]), "instance", "$1", "host", "(.*)"), "vm", "$1", "guest", "(.*)")
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM {{ $labels.vm }} on {{ $labels.instance }} is not running"
+          description: "Hyper-V reports virtual machine {{ $labels.vm }} is no longer in the running state. If it is off on purpose, mark it on {{ $labels.instance }}: Fix it > Switched off on purpose."
+
+      - alert: HyperVManagementBroken
+        expr: windows_hyperv_wmi_health == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Hyper-V management is not responding on {{ $labels.instance }}"
+          description: "The Hyper-V WMI service is broken or hung. VMs may still run, but they can't be managed or backed up."
+
+  - name: windows_updates
+    rules:
+      - alert: UpdatePendingOver14Days
+        expr: |
+          ((time() - windows_update_pending_published_timestamp) / 86400 > 14)
+          * on (customer, instance, id, revision) group_left (title, category, severity)
+          windows_update_pending_info{deployment_action="installation", category!~"(?i).*driver.*", title!~".* - [0-9]{1,2}/[0-9]{1,2}/[0-9]{4} .*"}
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: update waiting {{ $value | printf \"%.0f\" }} days"
+          description: "{{ $labels.title }} ({{ $labels.category }}) was released over 14 days ago and still isn't installed."
+
+      - alert: NoUpdatesInstalledIn45Days
+        expr: (time() - windows_update_last_installation_success_timestamp_seconds) / 86400 > 45
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} hasn't installed updates in {{ $value | printf \"%.0f\" }} days"
+          description: "Windows Update has not successfully installed anything for over 45 days."
+
+      - alert: UpdateCheckFailing
+        expr: (time() - windows_update_last_search_success_timestamp_seconds) / 86400 > 7
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} hasn't checked for updates in 7+ days"
+          description: "Windows Update searches are failing. Check the Windows Update service and internet/WSUS access."
+
+  - name: windows_performance
+    rules:
+      - alert: DiskSlow
+        expr: |
+          (1000 * rate(windows_logical_disk_read_seconds_total{volume!~"HarddiskVolume.*"}[5m])
+                / rate(windows_logical_disk_reads_total{volume!~"HarddiskVolume.*"}[5m]) > 50
+           and rate(windows_logical_disk_reads_total{volume!~"HarddiskVolume.*"}[5m]) > 5)
+          or
+          (1000 * rate(windows_logical_disk_write_seconds_total{volume!~"HarddiskVolume.*"}[5m])
+                / rate(windows_logical_disk_writes_total{volume!~"HarddiskVolume.*"}[5m]) > 50
+           and rate(windows_logical_disk_writes_total{volume!~"HarddiskVolume.*"}[5m]) > 5)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.volume }} is slow ({{ $value | printf \"%.0f\" }} ms per operation)"
+          description: "Average disk response time on {{ $labels.volume }} has been above 50 ms for 15 minutes. Users will notice slowness."
+
+      - alert: NetworkErrors
+        expr: |
+          sum by (customer, instance, nic) (
+            increase(windows_net_packets_received_errors_total[15m]) + increase(windows_net_packets_outbound_errors_total[15m])
+          ) > 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: network errors on {{ $labels.nic }}"
+          description: "{{ $value | printf \"%.0f\" }} packet errors in 15 minutes. Usually a cable, switch port, duplex or driver problem."
+
+      - alert: ServiceKeepsRestarting
+        # Only plain "Automatic" services. Delayed-start and trigger-start services (BITS,
+        # Windows Update, etc.) start and stop on demand by design; a few more are listed by name.
+        # Real crashes are also caught by the event log (events 7031/7034).
+        expr: |
+          changes(windows_service_state{state="running",
+            service!~"(?i)BITS|wuauserv|UsoSvc|TrustedInstaller|gpsvc|msiserver|DoSvc|WaaSMedicSvc|edgeupdate.*|GoogleUpdater.*|gupdate.*|sppsvc|TabletInputService|camsvc|StateRepository|AppXSvc|ClipSVC|InstallService|wlidsvc|TokenBroker|lfsvc|WinHttpAutoProxySvc|BthAvctpSvc|RemoteRegistry|MapsBroker|CDPSvc|Wecsvc|vds|VSS|swprv|smphost|defragsvc|TrkWks|tiledatamodelsvc|WpnService|DsmSvc"}[1h]) > 4
+          and on (customer, instance, service) windows_service_start_mode{start_mode="auto"} == 1
+          and on (customer, instance, service) windows_service_info{trigger_start="false", delayed_start="false"}
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: service {{ $labels.service }} keeps stopping and starting"
+          description: "{{ $labels.service }} changed state {{ $value }} times in the last hour, which usually means it is crashing."
+
+  # From Write-Backup.ps1 (hourly on each machine)
+  - name: backups
+    rules:
+      - alert: BackupFailed
+        expr: |
+          (time() - monitoring_backup_last_failure_timestamp_seconds < 86400)
+          and ignoring (message)
+          (monitoring_backup_last_failure_timestamp_seconds > ignoring (message) monitoring_backup_last_success_timestamp_seconds)
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.product }} backup failed"
+          description: "The latest {{ $labels.product }} backup on {{ $labels.instance }} failed and there has been no successful backup since. Error: {{ $labels.message }}"
+
+      - alert: BackupNotRunIn26Hours
+        expr: (time() - monitoring_backup_last_success_timestamp_seconds) / 3600 > 26 and monitoring_backup_last_success_timestamp_seconds > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: no successful {{ $labels.product }} backup for {{ $value | printf \"%.0f\" }} hours"
+          description: "The last successful {{ $labels.product }} backup on {{ $labels.instance }} was {{ $value | printf \"%.0f\" }} hours ago. Check the backup plan is enabled and the backup target is reachable."
+
+      - alert: BackupStatusUnknown
+        expr: monitoring_backup_agent_installed == 1 unless on (customer, instance, product) monitoring_backup_last_success_timestamp_seconds > 0
+        for: 2d
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.instance }}: can't see {{ $labels.product }} backup results"
+          description: "{{ $labels.product }} is installed on {{ $labels.instance }} but no successful backup has been logged in 8 days. For Acronis, switch on the backup plan option 'Windows event log' so results are written to the Application log."
+
+      - alert: OldHyperVCheckpoint
+        expr: (time() - monitoring_vm_checkpoint_oldest_timestamp_seconds) / 86400 > 3
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: VM '{{ $labels.vm }}' has a checkpoint {{ $value | printf \"%.0f\" }} days old"
+          description: "Checkpoint '{{ $labels.checkpoint }}' on VM '{{ $labels.vm }}' is {{ $value | printf \"%.0f\" }} days old. Old checkpoints grow (.avhdx files), slow the VM and can fill the host's disk. Delete it in Hyper-V Manager if it isn't needed (this merges it, it doesn't lose data)."
+
+  # Self-checks: the monitoring agent itself
+  - name: agent_health
+    rules:
+      - alert: AgentScriptsNotRunning
+        expr: |
+          (time() - monitoring_events_timestamp_seconds) > 3600
+          or (time() - monitoring_backup_check_timestamp_seconds) > 4 * 3600
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: monitoring scripts have stopped running"
+          description: "The 'Monitoring events' or 'Monitoring backups' scheduled task on {{ $labels.instance }} hasn't run recently, so event-log and backup checks are out of date. Check Task Scheduler, or re-run Install-Monitoring.ps1."
+
+      - alert: ExporterCollectorFailing
+        expr: windows_exporter_collector_success == 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: windows_exporter '{{ $labels.collector }}' collector is failing"
+          description: "Some metrics from {{ $labels.instance }} are missing because the {{ $labels.collector }} collector keeps failing. See the windows_exporter log in Event Viewer > Application."
+
+  - name: domain_and_time
+    rules:
+      - alert: ADReplicationFailing
+        expr: |
+          (time() - monitoring_ad_replication_last_success_timestamp_seconds) / 3600 > 3
+          or monitoring_ad_replication_consecutive_failures > 3
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: Active Directory replication with {{ $labels.partner }} is failing"
+          description: "Domain controller {{ $labels.instance }} hasn't replicated successfully with {{ $labels.partner }} recently. Password changes, new users and group policy may differ between DCs. Run 'repadmin /replsummary' or use Live check."
+
+      - alert: TimeOutOfSync
+        expr: abs(monitoring_time_offset_seconds) > 60
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: clock is {{ $value | printf \"%.0f\" }} seconds out from {{ $labels.reference }}"
+          description: "Clocks more than 5 minutes apart break Kerberos logons and file access. Use Resync the clock."
+
+  # Linux / Proxmox hosts (node_exporter, job "linux"). Added in hub 2.6.0.
+  - name: linux_hosts
+    rules:
+      - alert: LinuxHostDown
+        expr: |
+          up{job="linux"} == 0
+          unless on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]), "instance", "$1", "machine", "(.*)")
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} is not responding"
+          description: "Prometheus cannot reach node_exporter on {{ $labels.instance }} ({{ $labels.role }}). If this is the Proxmox host that runs Prometheus itself, you will get 'No data from customer' instead."
+
+      - alert: LinuxDiskSpaceLow
+        expr: |
+          100 * node_filesystem_avail_bytes{job="linux", fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs|fuse.*|nsfs|efivarfs", mountpoint!~"/boot.*"}
+            / node_filesystem_size_bytes{job="linux", fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs|fuse.*|nsfs|efivarfs", mountpoint!~"/boot.*"} < 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.mountpoint }} is almost full ({{ $value | printf \"%.0f\" }}% free)"
+          description: "Filesystem {{ $labels.mountpoint }} ({{ $labels.device }}) on {{ $labels.instance }} has under 10% free. On Proxmox, check old backups (vzdump) in /var/lib/vz/dump, old ISO images, and container disk sizes."
+
+      - alert: LinuxDiskSpaceCritical
+        expr: |
+          100 * node_filesystem_avail_bytes{job="linux", fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs|fuse.*|nsfs|efivarfs", mountpoint!~"/boot.*"}
+            / node_filesystem_size_bytes{job="linux", fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs|fuse.*|nsfs|efivarfs", mountpoint!~"/boot.*"} < 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.mountpoint }} is full"
+          description: "Under 3% free. Containers and VMs on this host can stop or corrupt data when it fills up completely."
+
+      - alert: LinuxMemoryLow
+        expr: 100 * node_memory_MemAvailable_bytes{job="linux"} / node_memory_MemTotal_bytes{job="linux"} < 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is almost out of memory"
+          description: "Under 5% memory available for 15 minutes. Linux may start killing processes (including containers). Note: ZFS uses spare memory as cache (ARC), which is counted as available."
+
+      - alert: LinuxHighCPU
+        expr: 100 - avg by (customer, instance) (rate(node_cpu_seconds_total{job="linux", mode="idle"}[5m])) * 100 > 90
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU above 90% for 30 minutes"
+          description: "Check which container or VM is busy in the Proxmox web UI (Summary of each guest)."
+
+      - alert: ZFSPoolDegraded
+        expr: node_zfs_zpool_state{job="linux", state!="online"} > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: ZFS pool {{ $labels.zpool }} is {{ $labels.state }}"
+          description: "A disk in the pool has failed or gone missing. Run 'zpool status -v' on the host and replace the disk soon."
+
+      - alert: LinuxDiskFailing
+        expr: smartmon_device_smart_healthy{job="linux"} == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: disk {{ $labels.disk }} reports SMART failure"
+          description: "The drive says it is failing. Make sure backups are current and replace it. Check with: smartctl -a {{ $labels.disk }}"
+
+      - alert: LinuxRebootRequired
+        expr: node_reboot_required{job="linux"} == 1
+        for: 7d
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} has needed a restart for a week"
+          description: "Updates (usually a new kernel) only take effect after a restart. Restarting a Proxmox host stops all its containers and VMs, so pick a quiet time."
+
+      - alert: LinuxUpdatesPending
+        expr: sum by (customer, instance) (apt_upgrades_pending{job="linux"}) > 0
+        for: 14d
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} has had updates waiting for 14 days"
+          description: "Run 'apt update && apt full-upgrade' on the host (or Updates in the Proxmox web UI)."
+
+      - alert: LinuxClockOutOfSync
+        expr: node_timex_sync_status{job="linux"} == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} clock is not synchronised"
+          description: "Check chrony: 'chronyc tracking'. Wrong time breaks certificates and log timelines."
+
+  # Proxmox hosts: swap and CPU temperature (node_exporter, job "linux"), and every container/VM
+  # (prometheus-pve-exporter, job "pve"). Added in hub 2.16.0.
+  - name: proxmox_guests
+    rules:
+      - alert: HostSwapNearlyFull
+        expr: |
+          100 * (1 - node_memory_SwapFree_bytes{job="linux"} / node_memory_SwapTotal_bytes{job="linux"}) > 80
+          and on (customer, instance) node_memory_SwapTotal_bytes{job="linux"} > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} swap is {{ $value | printf \"%.0f\" }}% full"
+          description: "The host has run short of RAM and is paging to disk, which slows every container and VM on it. Usually one or two containers are at their memory limit (see the containers card), or the total of all limits plus VMs is more than the RAM. Free some memory (stop an unused VM, give a busy container more, stop duplicates), then empty swap with 'swapoff -a && swapon -a' once free RAM is bigger than swap used. 'sysctl vm.swappiness=10' makes Linux prefer RAM."
+
+      - alert: HostCPUHot
+        expr: |
+          max by (customer, instance) (avg_over_time(node_hwmon_temp_celsius{job="linux", chip=~".*(coretemp|k10temp|zenpower|18_3).*"}[10m])) > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU has averaged {{ $value | printf \"%.0f\" }} °C for 15+ minutes"
+          description: "Short spikes to 90+ °C are normal on mini PCs; this is a sustained high temperature. If the CPU isn't busy (check the CPU meter), it's cooling: dust in the fan or heatsink, a failing fan, or a box with no airflow. As a stop-gap on Intel: echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo"
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          (
+            pve_memory_usage_bytes{job="pve", id=~"lxc/.*"} / (pve_memory_size_bytes{job="pve", id=~"lxc/.*"} > 0) > 0.9
+            and on (customer, instance, id) pve_up{job="pve"} == 1
+          ) * on (customer, instance, id) group_left (name) pve_guest_info{job="pve"}
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: container {{ $labels.name }} ({{ $labels.id }}) is using {{ $value | humanizePercentage }} of its memory limit"
+          description: "A container at its limit gets pushed into swap or has programs killed, and slows the whole host. Give it more memory on the Proxmox host (takes effect at once, no restart): pct set {{ reReplaceAll \"lxc/\" \"\" $labels.id }} -memory <MB>, e.g. double it if the host has free RAM. Or find what grew inside it (top / docker stats in the container)."
+
+      - alert: ContainerMemoryFull
+        expr: |
+          (
+            pve_memory_usage_bytes{job="pve", id=~"lxc/.*"} / (pve_memory_size_bytes{job="pve", id=~"lxc/.*"} > 0) > 0.98
+            and on (customer, instance, id) pve_up{job="pve"} == 1
+          ) * on (customer, instance, id) group_left (name) pve_guest_info{job="pve"}
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: container {{ $labels.name }} ({{ $labels.id }}) is out of memory"
+          description: "It is at its memory limit, so its programs are being killed or it is crawling. Raise the limit now on the Proxmox host: pct set {{ reReplaceAll \"lxc/\" \"\" $labels.id }} -memory <MB> (no restart needed)."
+
+      - alert: ContainerDiskNearlyFull
+        expr: |
+          (
+            100 * pve_disk_usage_bytes{job="pve", id=~"lxc/.*"} / (pve_disk_size_bytes{job="pve", id=~"lxc/.*"} > 0) > 90
+            and on (customer, instance, id) pve_up{job="pve"} == 1
+          ) * on (customer, instance, id) group_left (name) pve_guest_info{job="pve"}
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: container {{ $labels.name }} ({{ $labels.id }}) disk is {{ $value | printf \"%.0f\" }}% full"
+          description: "Grow it on the Proxmox host (online, no restart): pct resize {{ reReplaceAll \"lxc/\" \"\" $labels.id }} rootfs +4G, or clear old logs/Docker images inside it (journalctl --vacuum-size=200M, docker system prune)."
+
+      - alert: ProxmoxGuestStopped
+        expr: |
+          (
+            pve_up{job="pve", id=~"(lxc|qemu)/.*"} == 0
+            and on (customer, instance, id) pve_onboot_status{job="pve"} == 1
+            unless on (customer, instance, id) label_replace(label_replace(last_over_time(monitoring_hub_guest_off_ok[15m]), "instance", "$1", "host", "(.*)"), "id", "$1", "guest", "(.*)")
+          ) * on (customer, instance, id) group_left (name, type) pve_guest_info{job="pve", template!="1"}
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $labels.name }} ({{ $labels.id }}) is stopped but set to start at boot"
+          description: "It is marked 'Start at boot' in Proxmox, so it is meant to be running. Start it from the Proxmox web UI (or pct start / qm start with its number) and check its log if it stops again. If it's off on purpose, press 'off on purpose?' on its row (Overview > Containers and VMs on the host) or untick 'Start at boot' in its Options."
+
+      - alert: ProxmoxExporterDown
+        # a Proxmox host marked "switched off on purpose" is left out (hub 2.52.3); its containers and VMs follow it
+        # (expected_off.derived, hub 2.55.0), so they don't alert either
+        expr: |
+          up{job="pve"} == 0
+          unless on (customer, instance) label_replace(last_over_time(monitoring_hub_switched_off_ok[15m]), "instance", "$1", "machine", "(.*)")
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: can't read the Proxmox API on {{ $labels.instance }}"
+          description: "Container and VM checks are paused. On the site's Prometheus container: systemctl status pve-exporter and journalctl -u pve-exporter -n 20. Common causes: the API token was deleted or expired, or the Proxmox host's IP changed."
+
+  # Internet, VPN and DrayTek routers (hub 2.9.0). Data comes from blackbox_exporter (job network_ping /
+  # network_http) and snmp_exporter (job snmp) on the customer's Prometheus container.
+  # NOTE: if a site's only internet line is down, its data can't reach the hub, so you get
+  # "No data from customer" instead; InternetWasDown then reports the outage once the line is back.
+      - alert: PCCPUHot
+        expr: avg_over_time(monitoring_cpu_temperature_celsius[15m]) > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: CPU has averaged {{ $value | printf \"%.0f\" }} C for 30 minutes"
+          description: "Usually dust in the heatsink or fan, a failed fan, or a blocked air vent (PC pushed against a wall or in a cupboard). Clean it out with compressed air; if it persists, check the fan works."
+
+  - name: network
+    rules:
+      - alert: InternetDown
+        expr: max by (customer, site) (probe_success{kind="internet"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: internet is down"
+          description: "None of the internet tests (ping 1.1.1.1 / 8.8.8.8 and a web request) work from the monitoring container, but the hub still gets data, so the line itself is up. Usually DNS, the router's routing/firewall, or the provider's network beyond the router. Check the router's dashboard and the provider's status page."
+
+      - alert: InternetWasDown
+        expr: |
+          count_over_time((max by (customer, site) (probe_success{kind="internet"}) == 0)[1h:30s]) / 2 > 2
+          unless on (customer, site) (max by (customer, site) (probe_success{kind="internet"}) == 0)
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: internet was down for about {{ $value | printf \"%.0f\" }} minutes in the last hour"
+          description: "The internet tests failed for a while and are working again. If this keeps happening, check the router's event log (System Maintenance >> Syslog) for WAN drops and contact the provider with the times."
+
+      - alert: InternetPacketLoss
+        expr: max by (customer, site) (avg_over_time(probe_success{job="network_ping", kind="internet"}[15m])) < 0.95
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: internet is losing packets ({{ $value | humanizePercentage }} of pings answered)"
+          description: "Both 1.1.1.1 and 8.8.8.8 are dropping pings, so the problem is the office's line or router, not one website. Calls and Teams will stutter. Check the router's WAN status and line errors; if it persists, report it to the provider."
+
+      - alert: InternetSlow
+        expr: min by (customer, site) (avg_over_time(probe_icmp_duration_seconds{phase="rtt", kind="internet"}[15m])) > 0.15
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: internet is slow ({{ $value | humanizeDuration }} round trip)"
+          description: "Ping times to the internet are over 150 ms for 15 minutes (normally 10 to 30 ms on fibre). Often a big upload or download filling the line (check the router's traffic graph / Data Flow Monitor), or a provider problem."
+
+      - alert: SiteVPNDown
+        expr: |
+          max_over_time(probe_success{kind="vpn"}[5m]) == 0
+          and on (customer) (max by (customer) (probe_success{kind="internet", site="main"}) == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: VPN to {{ $labels.site }} is down ({{ $labels.instance }} not answering)"
+          description: "The main office internet works, but the {{ $labels.site }} router can't be reached across the VPN. PCs at that site lose the file server, the domain controller and monitoring until it's back. Check VPN and Remote Access >> Connection Management on both DrayTeks; if Riverside's 5G is down, only a visit or the 5G provider can help."
+
+      - alert: RouterSNMPUnreachable
+        expr: |
+          up{job="snmp"} == 0
+          unless on (customer, instance) (probe_success{kind="vpn"} == 0)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: can't read {{ $labels.instance }} over SNMP"
+          description: "The router answers (or is reachable) but doesn't answer SNMP from the monitoring container. Check System Maintenance >> SNMP on the router: agent enabled, the community matches /etc/snmp_exporter/snmp-auth.yml, and Manager Host IP includes 192.168.60.21."
+
+      - alert: RouterRebooted
+        expr: sysUpTime{job="snmp"} / 100 < 1800
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} restarted {{ $value | humanizeDuration }} ago"
+          description: "The router restarted (power cut, firmware update, crash or someone rebooted it). If nobody did it on purpose and it happens again, check the router's syslog and firmware version, and whether it's on a UPS."
+
+      - alert: RouterWANLinkDown
+        expr: |
+          ifOperStatus{job="snmp", wan="yes"} != 1
+          and on (customer, instance, ifIndex) (count_over_time((ifOperStatus{job="snmp", wan="yes"} == 1)[7d:5m]) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} internet connection {{ $labels.ifDescr }} is down"
+          description: "This connection was working in the last 7 days and is now down. If the office still has internet, it's running on the backup connection. Check the cable / 5G signal and the provider."
+
+      - alert: WANLinkFlapping
+        expr: changes(ifOperStatus{job="snmp", wan="yes"}[1h]) > 4
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} {{ $labels.ifDescr }} keeps dropping ({{ $value }} changes in an hour)"
+          description: "The internet connection goes up and down repeatedly. Typical causes: a loose or damaged cable, a faulty modem/ONT, weak 5G signal, or a provider fault. Note the times for the provider."
+
+      - alert: RouterWANErrors
+        expr: rate(ifInErrors{job="snmp", wan="yes"}[15m]) * 60 > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} {{ $labels.ifDescr }} has line errors ({{ $value | printf \"%.0f\" }} a minute)"
+          description: "Damaged packets are arriving on the internet connection. Usually a cable, connector or modem problem, or a noisy line; report it to the provider if it persists."
+
+  # hub 2.15.0: APC UPS on USB, read by NUT on the Proxmox box (step4/customer/ups, INSTALL-GUIDE Part S)
+  - name: ups
+    rules:
+      - alert: UPSOnBattery
+        expr: max by (customer, instance) (monitoring_ups_status{flag="OB"}) == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: power cut, the UPS is running on battery"
+          description: "The UPS connected to {{ $labels.instance }} lost mains power. If it lasts, the Hyper-V hosts are shut down cleanly after the set time (if the power-cut shutdown is enabled), and Proxmox itself when the battery is low. Check the office has power and nothing tripped."
+
+      - alert: UPSBatteryLow
+        expr: max by (customer, instance) (monitoring_ups_status{flag="LB"}) == 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: UPS battery is low, servers are shutting down"
+          description: "The UPS on {{ $labels.instance }} reports low battery. Machines on it are being shut down to protect them."
+
+      - alert: UPSHyperVShutdownSent
+        expr: changes(monitoring_ups_hyperv_shutdown_timestamp_seconds[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: Hyper-V hosts were shut down because of a power cut"
+          description: "The UPS guard on {{ $labels.instance }} told the Hyper-V hosts to shut down. When the power is back, switch them on (iDRAC/iLO or the power button); VMs set to start automatically come back by themselves."
+
+      - alert: UPSBatteryNeedsReplacing
+        expr: max by (customer, instance) (monitoring_ups_status{flag="RB"}) == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: the UPS battery needs replacing"
+          description: "The UPS on {{ $labels.instance }} failed its battery self-test. Order a replacement cartridge (for an APC SMT2200RMI2U: APCRBC117 or as shown on the UPS display) and swap it; it's hot-swappable."
+
+      - alert: UPSRuntimeShort
+        expr: |
+          max by (customer, instance) (monitoring_ups_battery_runtime_seconds) < 600
+            and on (customer, instance) max by (customer, instance) (monitoring_ups_status{flag="OL"}) == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: UPS would last only {{ $value | humanizeDuration }} in a power cut"
+          description: "On mains power with a full battery, the UPS on {{ $labels.instance }} estimates under 10 minutes of runtime. Either the battery is wearing out or too much is plugged into it."
+
+      - alert: UPSOverloaded
+        expr: max by (customer, instance) (monitoring_ups_load_percent) > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: UPS load is {{ $value | printf \"%.0f\" }}%"
+          description: "The UPS on {{ $labels.instance }} is over 80% loaded, so it will only last a short time in a power cut and may trip. Move non-essential equipment off it."
+
+      - alert: UPSNotReadable
+        expr: max by (customer, instance) (monitoring_ups_up) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: can't read the UPS"
+          description: "NUT on {{ $labels.instance }} can't talk to the UPS. Check the USB cable, then 'upsc apc@localhost' and 'journalctl -u nut-driver@apc -n 20' on that box. Power-cut shutdown won't work while this is broken."
+
+  # Hub 2.22.0: server hardware from the iDRAC (Dell) / iLO (HPE) over SNMP, job "hardware" on the customer's
+  # Prometheus (step4/customer/hardware). Dell status: 3 ok, 4 non-critical, 5 critical, 6 non-recoverable.
+  # HPE condition: 2 ok, 3 degraded, 4 failed.
+  - name: server_hardware
+    rules:
+      - alert: ServerHardwareUnreachable
+        expr: up{job="hardware"} == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: can't read its {{ $labels.instance }} (hardware health unknown)"
+          description: "The customer's Prometheus can't get SNMP readings from the server's iDRAC/iLO. Check its network cable, that it answers a ping from 192.168.60.21, that SNMP is still on with the same community, and that 192.168.60.21 is allowed."
+
+      - alert: ServerDiskFailed
+        expr: dellPhysicalDiskState == 7 or dellPhysicalDiskStatus >= 5 or hpPhysicalDriveStatus == 3 or hpPhysicalDriveCondition == 4
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: a hard disk has failed ({{ $labels.disk }})"
+          description: "The RAID controller marked this disk as failed. The array keeps running on the others if it has redundancy, but another failure could lose data. Replace the disk soon (same size or bigger, hot-swap on most servers) and check the backups are good. The iDRAC/iLO shows which bay (its light may be amber)."
+
+      - alert: ServerDiskPredictedFailure
+        expr: dellPhysicalDiskStatus == 4 or hpPhysicalDriveStatus == 4 or hpPhysicalDriveStatus == 8
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: disk {{ $labels.disk }} is expected to fail (or SSD worn out)"
+          description: "The disk still works but its own checks say it will fail soon. Order a replacement and swap it while the array is healthy."
+
+      - alert: ServerRAIDDegraded
+        expr: dellVirtualDiskState >= 3 or hpLogicalDriveCondition >= 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: RAID array degraded or failed {{ with $labels.vdisk }}({{ . }}){{ end }}"
+          description: "The array is running without its redundancy (a disk failed or is rebuilding). One more disk failure could lose the data on it. Replace the failed disk; if it's rebuilding, let it finish and avoid heavy work meanwhile. Make sure last night's backup worked."
+
+      - alert: ServerRAIDControllerFault
+        expr: dellControllerStatus >= 5 or hpArrayControllerCondition >= 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: RAID controller reports a problem"
+          description: "Look at the storage page in the iDRAC/iLO for the reason (often the cache battery or a firmware warning)."
+
+      - alert: ServerBatteryFault
+        expr: dellBatteryStatus >= 4 or hpCacheBattery == 4 or hpCacheBattery == 5 or hpCacheBattery == 7
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: battery fault ({{ with $labels.battery }}{{ . }}{{ else }}RAID cache battery{{ end }})"
+          description: "Dell: the system board (CMOS) or RAID battery is low or failed. HPE: the RAID cache battery/capacitor failed, so write caching is off and the disks are slower. Replace the battery at the next visit."
+
+      - alert: ServerFanFault
+        expr: dellFanStatus >= 5 or hpFanCondition >= 3
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: fan failed {{ with $labels.fan }}({{ . }}){{ end }}"
+          description: "A cooling fan has stopped or is outside its limits. The others speed up to cover, but the server can overheat. Replace the fan (hot-swap on most servers)."
+
+      - alert: ServerPowerSupplyFault
+        expr: dellPowerSupplyStatus >= 4 or hpPowerSupplyCondition >= 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: power supply problem {{ with $labels.psu }}({{ . }}){{ end }}"
+          description: "One power supply has failed or lost its power cable, so the server has no spare. Check both power leads are plugged in (and the UPS/socket works); if they are, replace the power supply."
+
+      - alert: ServerTemperatureHigh
+        expr: dellTemperatureStatus >= 4 or hpTemperatureCondition >= 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: temperature warning {{ with $labels.probe }}({{ . }}){{ end }}"
+          description: "A temperature sensor is over its warning level. Usually the room or cabinet is too hot (air con off, door shut, blocked vents) or a fan has failed."
+
+      - alert: ServerMemoryFault
+        expr: dellMemoryStatus >= 4 or hpMemoryCondition >= 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: memory module problem {{ with $labels.dimm }}({{ . }}){{ end }}"
+          description: "A RAM module is reporting errors. The server may crash or restart unexpectedly. Check the iDRAC/iLO log and replace that module."
+
+      - alert: ServerCPUFault
+        expr: dellProcessorStatus >= 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: processor reports a fault"
+          description: "Check the iDRAC log (Lifecycle log / System Event Log) for details."
+
+      - alert: ServerHealthDegraded
+        expr: (dellGlobalSystemStatus >= 4 or hpHealthCondition >= 3)
+          unless on (customer, server) count by (customer, server) (ALERTS{alertname=~"Server(Disk|RAID|Battery|Fan|PowerSupply|Temperature|Memory|CPU).*", alertstate="firing"})
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the iDRAC/iLO reports a hardware warning"
+          description: "The server's overall health isn't OK, for a reason not covered by the other checks. Open the iDRAC/iLO dashboard to see what it's unhappy about."

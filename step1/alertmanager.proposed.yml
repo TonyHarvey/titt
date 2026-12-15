@@ -1,0 +1,28 @@
+# Proposed alertmanager.yml (step 1 draft). Keep your existing email settings.
+route:
+  receiver: "gmail-email"
+  # One email per problem per machine, instead of lumping every machine together
+  group_by: ["customer", "alertname", "instance"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h          # was 1h: less nagging for known issues
+  routes:
+    - matchers: ['severity="critical"']
+      repeat_interval: 1h      # critical problems still remind hourly
+
+receivers:
+  - name: "gmail-email"
+    email_configs:
+      - to: "YOUR-ADDRESS"            # keep your existing value
+        from: "YOUR-ADDRESS"          # keep your existing value
+        smarthost: "smtp.gmail.com:587"
+        auth_username: "YOUR-ADDRESS"
+        auth_password: "NEW-APP-PASSWORD"   # use the new app password
+        send_resolved: true
+  # Step 3: the custom alert app will plug in here as a webhook receiver.
+
+inhibit_rules:
+  # If a machine is down, don't also send its disk/CPU/service warnings
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ["customer", "instance"]   # was [alertname, dev, instance]; "dev" never exists so it didn't work as intended

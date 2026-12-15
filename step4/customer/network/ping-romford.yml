@@ -1,0 +1,6 @@
+# Riverside, reached across the VPN. If this fails while the main office internet is fine, the VPN or Riverside is down.
+- targets: ["192.168.70.1"]
+  labels:
+    kind: vpn
+    site: riverside
+    name: RIVERSIDE-ROUTER
