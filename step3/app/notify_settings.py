@@ -10,6 +10,8 @@ The Alertmanager fallback email (only used when the alert assistant itself is do
 to copy the email settings there and reload Alertmanager.
 """
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -37,8 +39,7 @@ log = logging.getLogger("notify")
 
 def saved():
     try:
-        with open(FILE) as f:
-            d = json.load(f)
+        d = store.read(FILE)
         # a key saved empty still counts: it turns that setting off even if config.env has one
         return {k: "" if v is None else str(v) for k, v in d.items() if k in KEYS} if isinstance(d, dict) else {}
     except (OSError, ValueError):
@@ -47,8 +48,7 @@ def saved():
 
 def meta():
     try:
-        with open(FILE) as f:
-            d = json.load(f)
+        d = store.read(FILE)
         return {"by": d.get("_by", ""), "at": d.get("_at", 0)}
     except (OSError, ValueError):
         return {}
@@ -63,10 +63,7 @@ def source(key):
 
 def apply(force=False):
     """Overlay the page's values on os.environ and common.CFG. Cheap: only re-reads the file when it changed."""
-    try:
-        m = os.stat(FILE).st_mtime
-    except OSError:
-        m = 0
+    m = store.changed(FILE)      # hub 2.57.0: the settings are in hub.db
     if m == _SEEN["mtime"] and not force:
         return
     _SEEN["mtime"] = m
@@ -176,12 +173,7 @@ def smtp_login(v, timeout=20):
 
 def _write(d):
     os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = FILE + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f, indent=1)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, FILE)
+    store.save(FILE, d, mode=0o600, indent=1)
     apply(force=True)
 
 
@@ -194,10 +186,7 @@ def _ask_root(v):
     try:
         d = {k: v.get(k, "") for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM", "MAIL_TO")}
         d["at"] = time.time()
-        fd = os.open(REQUEST + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(d, f)
-        os.replace(REQUEST + ".tmp", REQUEST)
+        store.save(REQUEST, d, mode=0o600)
     except OSError as e:
         return f" The backup email route in Alertmanager wasn't updated ({e})."
     for _ in range(20):
@@ -212,8 +201,7 @@ def _ask_root(v):
         return (" The backup email route in Alertmanager (used only if the alert assistant is down) wasn't updated: the hub's "
                 "helper didn't answer (systemctl status onboard.path).")
     try:
-        with open(AM_STATUS) as f:
-            st = json.load(f)
+        st = store.read(AM_STATUS)
     except (OSError, ValueError):
         st = {}
     if st.get("ok"):
@@ -225,10 +213,7 @@ def action(form, user):
     """POST /actions/notify. Returns the message to show."""
     op = form.get("op", "save")
     if op == "reset":
-        try:
-            os.remove(FILE)
-        except OSError:
-            pass
+        store.delete(FILE)
         apply(force=True)
         return "Back to the values in config.env." + _ask_root(current())
     if op == "test-email":
@@ -288,7 +273,7 @@ def card(csrf, esc):
     email_on = bool(v.get("SMTP_USER") and v.get("SMTP_PASS") and v.get("MAIL_TO"))
     push_on = v.get("NTFY_URL", "").startswith(("http://", "https://"))
     badge = (lambda on, opt=False: "<span class='badge ok'>on</span>" if on else
-             (f"<span class='badge {'' if opt else 'warn'}'>off</span>"))
+             (f"<span class='badge {'mute' if opt else 'warn'}'>off</span>"))
     sev = set(x.strip() for x in v.get("PUSH_SEVERITIES", "critical").split(","))
     topic = v.get("NTFY_URL", "")
     shown_topic = (topic.split("://", 1)[0] + "://" + topic.split("://", 1)[1].split("/", 1)[0] + "/(hidden)") if push_on else ""
@@ -312,19 +297,19 @@ def card(csrf, esc):
 <details{' open' if not email_on else ''}><summary><b>Email</b></summary>
 <p class=muted>For Gmail: the sending address, and an <a href="https://myaccount.google.com/apppasswords" target=_blank rel=noopener>app password</a>
 (not your normal password). Saving signs in once to check it.</p>
-<label>Send alerts to (comma between several){src('MAIL_TO')}<br><input name=mail_to value="{esc(v.get('MAIL_TO', ''))}" style="width:100%" placeholder="you@example.com"></label>
-<label>Sign-in (the sending address){src('SMTP_USER')}<br><input name=smtp_user value="{esc(v.get('SMTP_USER', ''))}" style="width:100%" autocomplete=off></label>
-<label>Password or app password <span class=muted>({pw_note})</span>{src('SMTP_PASS')}<br><input type=password name=smtp_pass value="" style="width:100%" autocomplete=new-password></label>
+<label class=blk>Send alerts to (comma between several){src('MAIL_TO')}<br><input name=mail_to value="{esc(v.get('MAIL_TO', ''))}" style="width:100%" placeholder="you@example.com"></label>
+<label class=blk>Sign-in (the sending address){src('SMTP_USER')}<br><input name=smtp_user value="{esc(v.get('SMTP_USER', ''))}" style="width:100%" autocomplete=off></label>
+<label class=blk>Password or app password <span class=muted>({pw_note})</span>{src('SMTP_PASS')}<br><input type=password name=smtp_pass value="" style="width:100%" autocomplete=new-password></label>
 <details><summary class=muted>Mail server (Gmail by default)</summary>
-<label>Server{src('SMTP_HOST')}<br><input name=smtp_host value="{esc(v.get('SMTP_HOST') or 'smtp.gmail.com')}"></label>
-<label>Port<br><input name=smtp_port value="{esc(v.get('SMTP_PORT') or '587')}" size=5></label>
-<label>From address <span class=muted>(empty = the sign-in)</span><br><input name=mail_from value="{esc(v.get('MAIL_FROM', '') if v.get('MAIL_FROM') != v.get('SMTP_USER') else '')}" style="width:100%"></label>
+<label class=blk>Server{src('SMTP_HOST')}<br><input name=smtp_host value="{esc(v.get('SMTP_HOST') or 'smtp.gmail.com')}"></label>
+<label class=blk>Port<br><input name=smtp_port value="{esc(v.get('SMTP_PORT') or '587')}" size=5></label>
+<label class=blk>From address <span class=muted>(empty = the sign-in)</span><br><input name=mail_from value="{esc(v.get('MAIL_FROM', '') if v.get('MAIL_FROM') != v.get('SMTP_USER') else '')}" style="width:100%"></label>
 </details></details>
 <details{' open' if not push_on and email_on else ''}><summary><b>Phone notifications</b> <span class=muted>(optional)</span></summary>
 <p class=muted>Install the free <b>ntfy</b> app, subscribe to a long random topic name, and put its address here (INSTALL-GUIDE Part R).
 Only the customer, machine and alert name are sent.</p>
-<label>Topic address{src('NTFY_URL')}<br><input name=ntfy_url value="{esc(shown_topic)}" style="width:100%" placeholder="https://ntfy.sh/a-long-random-topic-name" autocomplete=off></label>
-<label>Access token <span class=muted>({tok_note})</span><br><input type=password name=ntfy_token value="" style="width:100%" autocomplete=new-password></label>
+<label class=blk>Topic address{src('NTFY_URL')}<br><input name=ntfy_url value="{esc(shown_topic)}" style="width:100%" placeholder="https://ntfy.sh/a-long-random-topic-name" autocomplete=off></label>
+<label class=blk>Access token <span class=muted>({tok_note})</span><br><input type=password name=ntfy_token value="" style="width:100%" autocomplete=new-password></label>
 <p>Push these alerts: {sevs}</p>
 <p class=muted>Empty the topic box to turn phone notifications off.</p>
 </details>

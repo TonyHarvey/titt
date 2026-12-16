@@ -16,7 +16,7 @@ mkdir -p /opt/alert-assistant /etc/alert-assistant
 rm -rf /opt/alert-assistant/app && cp -r "$HERE/app" /opt/alert-assistant/app
 install -m 750 "$HERE/tools/add-lan-customer.sh" /opt/alert-assistant/add-lan-customer.sh
 [ -d /opt/alert-assistant/venv ] || python3 -m venv /opt/alert-assistant/venv
-/opt/alert-assistant/venv/bin/pip install --upgrade pip anthropic google-genai pydantic requests pywinrm weasyprint qrcode
+/opt/alert-assistant/venv/bin/pip install --upgrade pip anthropic google-genai pydantic requests pywinrm cryptography weasyprint qrcode
 
 if [ ! -f /etc/alert-assistant/config.env ]; then
   cp "$HERE/config.env.example" /etc/alert-assistant/config.env
@@ -43,7 +43,8 @@ echo "   cp $HERE/hub-config/alertmanager.yml /etc/alertmanager/ && amtool check
 cp "$HERE"/systemd/* /etc/systemd/system/
 systemctl daemon-reload
 install -d -m 700 -o alert-assistant -g alert-assistant /var/lib/alert-assistant/onboard
-systemctl enable selfcheck.timer hub-backup.timer hub-backup.path hub-upgrade.path onboard.path
+systemctl enable selfcheck.timer hub-backup.timer hub-backup.path hub-upgrade.path onboard.path hub-logs.path
+install -d -o alert-assistant -g alert-assistant /var/lib/alert-assistant/logs-setup   # hub 2.62.0
 # hub 2.23.0: web page, alert emails and the regular jobs all run in one service
 systemctl enable monitoring-hub
 

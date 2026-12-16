@@ -6,11 +6,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -69,8 +75,6 @@ import kotlinx.serialization.json.JsonObject
 /** Submits a form: (action, method, fields incl. the pressed button). */
 typealias Submit = (String, String, Map<String, String>) -> Unit
 
-private fun toneColor(t: String) = when (t) { "bad" -> Titt.Bad; "warn" -> Titt.Warn; "ok" -> Titt.Ok; else -> Titt.Muted }
-private fun toneBg(t: String) = when (t) { "bad" -> Titt.BadBg; "warn" -> Titt.WarnBg; "ok" -> Titt.OkBg; else -> Color(0xFFF2F4F7) }
 
 /** Draws the blocks of a hub page. */
 @Composable
@@ -86,16 +90,33 @@ fun HubBlock(b: JsonObject, submit: Submit, busy: Boolean) {
         "h" -> Text(b.str("text"), style = if ((b.num("level") ?: 2.0) <= 2.0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
         "p" -> {
             val spans = b.arr("spans")
-            val links = spans.filter { it.str("href").let { h -> h.isNotEmpty() && !h.startsWith("#") && !h.startsWith("javascript") } }
+            val links = spans.filter { it.str("badge").isEmpty() && it.str("href").let { h -> h.isNotEmpty() && !h.startsWith("#") && !h.startsWith("javascript") } }
             val onlyLinks = links.isNotEmpty() && spans.all { it in links || it.str("text").all { ch -> ch.isWhitespace() || ch == '·' } }
             val tv = LocalTv.current
+            val onlyBadges = spans.isNotEmpty() && spans.all { it.str("badge").isNotEmpty() || it.str("text").isBlank() }
             if (onlyLinks) {
-                // a line of links (Fix / Ignore / Open ...) works better as buttons, and the TV remote can reach them
+                // a line of links (Fix / Ignore / Open ...) works better as buttons, and the TV remote can reach them.
+                // Small buttons, so a machine's Remote / Live check / Fix it / Activity fit on one line on a phone.
+                val pad = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                val small = Modifier.heightIn(min = 36.dp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     links.forEach { l ->
                         val t = l.str("text").trim()
-                        if (t.startsWith("Fix")) Button(onClick = { router.go(l.str("href")) }) { Text(t, maxLines = 2) }
-                        else OutlinedButton(onClick = { router.go(l.str("href")) }) { Text(t, maxLines = 2) }
+                        if (t.startsWith("Fix")) Button(onClick = { router.go(l.str("href")) }, contentPadding = pad, modifier = small) {
+                            Text(t, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
+                        else OutlinedButton(onClick = { router.go(l.str("href")) }, contentPadding = pad, modifier = small) {
+                            Text(t, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
+                    }
+                }
+            } else if (onlyBadges) {
+                // a row of tags (site, updates, uptime ...): rounded badges that wrap, as on the web page
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    spans.filter { it.str("badge").isNotEmpty() }.forEach { x ->
+                        val href = x.str("href")
+                        // a badge that is a link ("off on purpose?") opens it, like on the web page
+                        if (href.isEmpty()) Badge(x.str("text"), toneOf(x.str("badge")))
+                        else Box(Modifier.clip(RoundedCornerShape(50)).then(if (tv) Modifier.tvTile(RoundedCornerShape(50), { router.go(href) })
+                            else Modifier.clickable { router.go(href) })) { Badge(x.str("text") + " \u203A", toneOf(x.str("badge"))) }
                     }
                 }
             } else {
@@ -109,8 +130,12 @@ fun HubBlock(b: JsonObject, submit: Submit, busy: Boolean) {
                 }
             }
         }
-        "notice" -> Column(Modifier.fillMaxWidth().background(toneBg(b.str("tone")), RoundedCornerShape(12.dp)).padding(12.dp)) {
-            Spans(b.arr("spans"), color = toneColor(b.str("tone")))
+        "notice" -> {
+            val (fg, bg) = toneColors(toneOf(b.str("tone")).let { if (it == Tone.Plain) Tone.Ok else it })
+            Column(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(12.dp)) { Spans(b.arr("spans"), color = fg) }
+        }
+        "meters" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            b.arr("items").forEach { m -> Meter(m.str("label"), m.str("value"), m.num("pct"), toneOf(m.str("tone"))) }
         }
         "kpis" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 2) {
             b.arr("items").forEach { k ->
@@ -129,7 +154,8 @@ fun HubBlock(b: JsonObject, submit: Submit, busy: Boolean) {
             // a card that is one link (Overview's customer tiles): the whole card opens it, so its own links aren't repeated
             val inner = if (href.isEmpty()) b.arr("blocks") else b.arr("blocks").filterNot { x ->
                 x.str("t") == "p" && x.arr("spans").let { sp -> sp.isNotEmpty() && sp.all { it.str("href") == href } } }
-            TittCard(open, title = b.str("title").ifEmpty { null }) { inner.forEach { HubBlock(it, submit, busy) } }
+            TittCard(open, title = b.str("title").ifEmpty { null }, badge = b.str("badge"), badgeTone = toneOf(b.str("badgeTone"))) {
+                inner.forEach { HubBlock(it, submit, busy) } }
         }
         "row" -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             b.arr("blocks").forEach { HubBlock(it, submit, busy) }
@@ -151,6 +177,13 @@ fun HubBlock(b: JsonObject, submit: Submit, busy: Boolean) {
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(10.dp)
             .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()))
         "hr" -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        "bar" -> {
+            val pct = ((b.num("pct") ?: 0.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
+            Box(Modifier.fillMaxWidth().height(10.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(5.dp))) {
+                Box(Modifier.fillMaxWidth(pct.coerceAtLeast(0.02f)).height(10.dp).background(if (b.str("tone").isEmpty()) Titt.Teal else toneColors(toneOf(b.str("tone"))).first, RoundedCornerShape(5.dp)))
+            }
+        }
+        "treemap" -> Treemap(b)
         "form" -> HubForm(b, submit, busy)
     }
 }
@@ -160,11 +193,14 @@ fun Spans(spans: List<JsonObject>, color: Color = Color.Unspecified) {
     val router = LocalRouter.current
     val link = MaterialTheme.colorScheme.secondary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val tones = Tone.entries.associateWith { toneColors(it) }
+    val badText = tones.getValue(Tone.Bad).first
     val text: AnnotatedString = buildAnnotatedString {
         spans.forEach { s ->
             val badge = s.str("badge")
             if (badge.isNotEmpty()) {
-                withStyle(SpanStyle(color = toneColor(badge), background = toneBg(badge), fontWeight = FontWeight.SemiBold)) { append(" ${s.str("text")} ") }
+                val (fg, bg) = tones.getValue(toneOf(badge))
+                withStyle(SpanStyle(color = fg, background = bg, fontWeight = FontWeight.SemiBold)) { append("\u00A0${s.str("text")}\u00A0") }
                 append(" ")
                 return@forEach
             }
@@ -172,7 +208,8 @@ fun Spans(spans: List<JsonObject>, color: Color = Color.Unspecified) {
             if (s.bool("bold")) st = st.merge(SpanStyle(fontWeight = FontWeight.SemiBold))
             if (s.bool("code")) st = st.merge(SpanStyle(fontFamily = Mono))
             if (s.bool("muted")) st = st.merge(SpanStyle(color = muted))
-            if (s.str("tone") == "bad") st = st.merge(SpanStyle(color = Titt.Bad))
+            if (s.str("tone") == "bad") st = st.merge(SpanStyle(color = badText))
+            hexColor(s.str("color"))?.let { st = st.merge(SpanStyle(color = it)) }
             val href = s.str("href")
             if (href.isNotEmpty() && !href.startsWith("#") && !href.startsWith("javascript")) {
                 val ls = SpanStyle(color = link, fontWeight = if (s.bool("button")) FontWeight.SemiBold else null, textDecoration = if (s.bool("button")) null else TextDecoration.Underline)
@@ -181,6 +218,42 @@ fun Spans(spans: List<JsonObject>, color: Color = Color.Unspecified) {
         }
     }
     Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
+}
+
+fun hexColor(h: String): Color? = try { if (h.startsWith("#")) Color(android.graphics.Color.parseColor(h)) else null } catch (_: Exception) { null }
+
+/** Disk space's "what's using the space" boxes, drawn from the hub's own layout (percent of the box). */
+@Composable
+private fun Treemap(b: JsonObject) {
+    val router = LocalRouter.current
+    val tv = LocalTv.current
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(if (tv) 2.3f else 1.6f)
+        .clip(RoundedCornerShape(8.dp))) {
+        val bw = maxWidth; val bh = maxHeight
+        b.arr("items").forEach { item ->
+            val x = (item.num("x") ?: 0.0).toFloat() / 100f; val y = (item.num("y") ?: 0.0).toFloat() / 100f
+            val w = (item.num("w") ?: 0.0).toFloat() / 100f; val h = (item.num("h") ?: 0.0).toFloat() / 100f
+            val href = item.str("href")
+            val shape = RoundedCornerShape(3.dp)
+            var m = Modifier.offset(bw * x, bh * y).size(bw * w, bh * h).padding(1.dp)
+            if (href.isNotEmpty()) m = if (tv) m.tvTile(shape, { router.go(href) }) else m.clickable { router.go(href) }
+            Box(m.background(hexColor(item.str("color")) ?: Titt.Muted, shape)) {
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val iw = maxWidth; val ih = maxHeight
+                    item.arr("kids").forEach { k ->
+                        Box(Modifier.offset(iw * ((k.num("x") ?: 0.0).toFloat() / 100f), ih * ((k.num("y") ?: 0.0).toFloat() / 100f))
+                            .size(iw * ((k.num("w") ?: 0.0).toFloat() / 100f), ih * ((k.num("h") ?: 0.0).toFloat() / 100f)).padding(1.dp)
+                            .background((hexColor(k.str("color")) ?: Titt.Muted).copy(alpha = 0.85f)))
+                    }
+                    if (bw * w > 64.dp && bh * h > 30.dp && item.str("label").isNotEmpty())
+                        Column(Modifier.background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                            Text(item.str("label"), color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            if (item.str("size").isNotEmpty()) Text(item.str("size"), color = Color(0xFFE4E7EC), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                }
+            }
+        }
+    }
 }
 
 @Composable

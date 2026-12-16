@@ -1,0 +1,11 @@
+[Unit]
+Description=Grafana: the hub's dashboards (only on 127.0.0.1, opened through the hub at /grafana/)
+After=network-online.target hub-loki.service prometheus.service
+[Service]
+User=prometheus
+WorkingDirectory=/usr/share/grafana
+ExecStart=/usr/share/grafana/bin/grafana server --homepath=/usr/share/grafana --config=/etc/hub-logs/grafana.ini
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

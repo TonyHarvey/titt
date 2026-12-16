@@ -14,6 +14,7 @@
 Nothing here changes a machine. No data from here goes to the AI.
 """
 import json
+import logging
 import re
 import time
 
@@ -285,6 +286,23 @@ Get-ChildItem 'C:\Windows\Prefetch\*.pf' | Where-Object { $_.CreationTime -ge $s
 """
 
 
+def changes_src(customer, machine, hours=48, until="", from_pc=False):
+    """(rows, "logs" or "pc"). Hub 2.62.0: from the stored logs when the machine's agent sends them (at once, and also
+    when the PC is off); from the PC itself otherwise, or when asked (from_pc)."""
+    hours = max(1, min(int(hours or 48), 24 * 14))
+    if until and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", until):
+        until = ""
+    if not from_pc:
+        try:
+            import log_insight
+            rows = log_insight.changes(customer, machine, hours, until)
+            if rows is not None:
+                return sorted(rows + _hub_rows(customer, machine, hours, until), key=lambda r: r.get("time", "")), "logs"
+        except Exception:
+            logging.getLogger("pcdiag").exception("what changed from the logs failed; asking the PC")
+    return changes(customer, machine, hours, until), "pc"
+
+
 def changes(customer, machine, hours=48, until=""):
     import actions as A
     hours = max(1, min(int(hours or 48), 24 * 14))
@@ -296,7 +314,13 @@ def changes(customer, machine, hours=48, until=""):
     start = min(x for x in (i, j) if x >= 0) if max(i, j) >= 0 else -1
     data = json.loads(out[start:]) if start >= 0 else []
     data = data if isinstance(data, list) else [data]
-    # what the hub itself did to this machine in that window
+    return sorted(data + _hub_rows(customer, machine, hours, until), key=lambda r: r.get("time", ""))
+
+
+def _hub_rows(customer, machine, hours, until):
+    """What the hub itself did to this machine in that window."""
+    import actions as A
+    data = []
     from datetime import datetime, timedelta
     end = datetime.strptime(until, "%Y-%m-%dT%H:%M") if until else datetime.now()
     begin = end - timedelta(hours=hours)
@@ -311,24 +335,29 @@ def changes(customer, machine, hours=48, until=""):
             what = e.get("fix") or e.get("action") or ""
             data.append({"time": t.strftime("%Y-%m-%d %H:%M"), "kind": "hub", "what": f"{what} ({e.get('stage')})",
                          "detail": f"by {e.get('user', '?')}: {str(e.get('result') or '')[:200]}"})
-    return sorted(data, key=lambda r: r.get("time", ""))
+    return data
 
 
-KIND_TONE = {"FAILED": "bad", "blue screen": "bad", "threat": "bad", "restart": "warn", "driver": "warn", "new service": "warn",
+KIND_TONE = {"task": "", "other": "", "FAILED": "bad", "blue screen": "bad", "threat": "bad", "restart": "warn", "driver": "warn", "new service": "warn",
              "account": "warn", "antivirus setting": "warn", "update": "", "installed": "", "removed": "", "hub": "ok"}
 
 
-def render_changes(rows, hours, until=""):
+def render_changes(rows, hours, until="", source="pc", again=""):
+    src = ""
+    if source == "logs":
+        src = ("<p class=muted>From the logs the hub keeps (no need to reach the PC). "
+               + (f"<a href='{esc(again)}'>Ask the PC instead</a> (also lists programs run for the first time)." if again else "")
+               + "</p>")
     if not rows:
-        return f"<div class=card><p>Nothing changed in the {hours} hours before {esc(until.replace('T', ' ') or 'now')}.</p></div>"
+        return f"<div class=card><p>Nothing changed in the {hours} hours before {esc(until.replace('T', ' ') or 'now')}.</p>{src}</div>"
     body = "".join(
         f"<tr><td style='white-space:nowrap'>{esc(r.get('time'))}</td>"
         f"<td><span class='badge {KIND_TONE.get('FAILED' if r.get('detail') == 'FAILED' else r.get('kind'), '')}'>{esc(r.get('kind'))}</span></td>"
         f"<td>{esc(r.get('what'))}<div class=muted>{esc(r.get('detail'))}</div></td></tr>" for r in rows[-300:])
     return (f"<div class=card><h3 style='margin-top:0'>{len(rows)} change(s) in the {hours} hours before "
             f"{esc(until.replace('T', ' ') or 'now')}</h3><p class=muted>Newest at the bottom. Look at what happened just "
-            "before the problem started: a driver, update or new program is the usual suspect.</p>"
-            f"<table><tr><th>when</th><th>what</th><th></th></tr>{body}</table></div>")
+            "before the problem started: a driver, update or new program is the usual suspect.</p>" + src
+            + f"<table><tr><th>when</th><th>what</th><th></th></tr>{body}</table></div>")
 
 
 # ------------------------------------------------------------------ drift (changes from normal)

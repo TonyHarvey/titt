@@ -13,11 +13,19 @@ which never removes packages, and keeps your changed config files.
 
 VMs aren't checked: Proxmox can't run commands inside a VM without the QEMU guest agent.
 
+The Proxmox host itself (hub 2.61.0, script 5): host-check simulates apt full-upgrade; host-upgrade runs it as the
+systemd job titt-host-upgrade. Never restarts the host; says when a restart is needed for a new kernel.
+
 Checked every 6 hours by watchers.py, or on "Check now". Settings in STATE_DIR/pve-updates.json, results in
 STATE_DIR/pve-updates-results.json, key in STATE_DIR/pve-updates/.
 """
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows (only the CI test imports the hub there); the hub itself runs on Linux
+    fcntl = None
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -37,7 +45,8 @@ KEY = os.path.join(KDIR, "id_ed25519")
 KNOWN = os.path.join(KDIR, "known_hosts")
 LOCK = os.path.join(KDIR, "lock")
 TAG = "titt-hub-ct-updates"
-SCRIPT_VER = 4      # 3 (hub 2.51.0): a full check also lists the VMs with their OS type; 4 (2.52.0): vm-agent
+SCRIPT_VER = 5      # 3 (hub 2.51.0): a full check also lists the VMs with their OS type; 4 (2.52.0): vm-agent;
+                    # 5 (2.61.0): updates on the Proxmox host itself (host-check, host-upgrade, host-status)
 EVERY = 6 * 3600
 ADDR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-:]{0,99}$")
 IDS_RE = re.compile(r"^[0-9]{1,9}(,[0-9]{1,9}){0,199}$")
@@ -69,6 +78,15 @@ why() {  # after a failed install: what the container and host looked like, to t
   n=$(journalctl -k --since "@${2:-0}" 2>/dev/null | grep -c "oom_memcg=/lxc/$1[/,]")
   [ "${n:-0}" -gt 0 ] && echo "OUT OF MEMORY: the kernel stopped $n process(es) in CT $1 because the container hit its memory limit (Proxmox > CT $1 > Resources > Memory)."
 }
+# the Proxmox host itself (script 5): newest installed kernel, to tell when a restart is needed to use it
+# (or the pinned one, if someone pinned a kernel with proxmox-boot-tool); "-" when it can't tell
+newest_kernel() {
+  k=$(proxmox-boot-tool kernel list 2>/dev/null | sed -n 's/^Pinned kernel: *//p' | head -1)
+  [ -n "$k" ] || k=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|^/boot/vmlinuz-||' | sort -V | tail -1)
+  echo "${k:--}"
+}
+CORE='^(proxmox-ve|pve-manager|pve-container|qemu-server|pve-cluster|pve-firewall|pve-ha-manager|libpve-common-perl)$'
+busy() { systemctl is-active --quiet titt-ct-upgrade || systemctl is-active --quiet titt-host-upgrade; }
 DETECT='if command -v apt-get >/dev/null 2>&1; then p=apt; elif command -v apk >/dev/null 2>&1; then p=apk; elif command -v dnf >/dev/null 2>&1; then p=dnf; else p=none; fi; r=0; [ -f /var/run/reboot-required ] && r=1; echo "$p $r"'
 command -v pct >/dev/null || { echo "ERR this isn't a Proxmox host (no pct)"; exit 2; }
 case "$verb" in
@@ -103,7 +121,7 @@ case "$verb" in
     echo END ;;
   upgrade)
     ids_ok "$arg" || { echo "ERR bad ids"; exit 2; }
-    if systemctl is-active --quiet titt-ct-upgrade; then echo BUSY; exit 0; fi
+    if busy; then echo BUSY; exit 0; fi
     for id in ${arg//,/ }; do echo "queued $(date +%s)" > "$DIR/$id.status"; done
     systemd-run --unit=titt-ct-upgrade --collect --quiet "$0" run-upgrade "$arg" && echo STARTED ;;
   run-upgrade)
@@ -145,9 +163,47 @@ case "$verb" in
   status)
     echo "JOB $(systemctl is-active titt-ct-upgrade 2>/dev/null)"
     for f in "$DIR"/*.status; do
-      [ -f "$f" ] || continue; id=$(basename "$f" .status)
+      [ -f "$f" ] || continue; id=$(basename "$f" .status); [ "$id" = host ] && continue
       echo "== $id $(cat "$f")"; tail -n 30 "$DIR/$id.log" 2>/dev/null | sed 's/^/| /'
     done
+    echo END ;;
+  host-check)
+    # script 5: what "apt full-upgrade" would do on the host itself (simulated, nothing changes)
+    echo "TITT $VER $(hostname)"
+    echo "PVE $(pveversion 2>/dev/null | head -1)"
+    if ! upd=$(apt-get update -q 2>&1); then
+      echo "!! apt-get update failed: $(grep -E '^(E|Err|W):' <<<"$upd" | grep -v '^W: .*doesn.t support architecture' | head -3 | tr '\n' ' ')"
+    fi
+    r=0; [ -f /var/run/reboot-required ] && r=1
+    echo "KERNEL $(uname -r) $(newest_kernel) $r"
+    echo "GUESTS $(pct list 2>/dev/null | awk 'NR>1 && $2=="running"' | wc -l) $(qm list 2>/dev/null | awk 'NR>1 && $3=="running"' | wc -l)"
+    apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | grep -E '^(Inst|Remv) ' | sed 's/^/| /'
+    echo END ;;
+  host-upgrade)
+    if busy; then echo BUSY; exit 0; fi
+    rm=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '$1=="Remv"{print $2}' | grep -E "$CORE" | tr '\n' ' ')
+    [ -n "$rm" ] && { echo "ERR this upgrade would REMOVE Proxmox packages ($rm). Don't install it from the hub: check the host's package sources (Proxmox > node > Updates > Repositories) and run apt full-upgrade by hand to read what it says."; exit 2; }
+    echo "queued $(date +%s)" > "$DIR/host.status"
+    systemd-run --unit=titt-host-upgrade --collect --quiet "$0" run-host-upgrade && echo STARTED ;;
+  run-host-upgrade)
+    lg="$DIR/host.log"; st="$DIR/host.status"
+    [ -f "$lg" ] && [ "$(stat -c %s "$lg")" -gt 1000000 ] && tail -c 200000 "$lg" > "$lg.tmp" && mv "$lg.tmp" "$lg"
+    echo "running $(date +%s)" > "$st"
+    {
+      echo "=== $(date '+%F %T') installing updates on the Proxmox host $(hostname) (apt full-upgrade, as Proxmox recommends)"
+      echo "containers and VMs keep running; nothing restarts the host"
+      export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none NEEDRESTART_MODE=l HOME=/root
+      dpkg --configure -a
+      apt-get update -q && $APTUP full-upgrade && apt-get -y -q autoclean
+      rc=$?
+      echo "=== $(date '+%F %T') finished, exit code $rc"
+      echo "running kernel $(uname -r), newest installed $(newest_kernel)"
+    } >>"$lg" 2>&1
+    echo "done $rc $(date +%s) -" > "$st" ;;
+  host-status)
+    echo "JOB $(systemctl is-active titt-host-upgrade 2>/dev/null)"
+    [ -f "$DIR/host.status" ] && { echo "== host $(cat "$DIR/host.status")"; tail -n 40 "$DIR/host.log" 2>/dev/null | sed 's/^/| /'; }
+    echo "KERNEL $(uname -r) $(newest_kernel) $([ -f /var/run/reboot-required ] && echo 1 || echo 0)"
     echo END ;;
   vm-agent)
     # script 4 (hub 2.52.0): put the monitoring agent inside a Windows VM through the QEMU guest agent. The hub only
@@ -203,18 +259,13 @@ class PveError(Exception):
 # ------------------------------------------------------------------ storage
 def _load(path):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return {}
 
 
 def _save(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    store.save(path, data, mode=0o600, indent=1)
 
 
 def _edit_results(key, fn):
@@ -341,6 +392,44 @@ def parse_check(out):
     return cts
 
 
+KERNEL_PKG = re.compile(r"^(proxmox-kernel|pve-kernel|linux-image)-\d")
+
+
+def parse_host_check(out):
+    """host-check (script 5): {"pve", "pkgs", "remove", "kernel": {running, newest}, "reboot", "new_kernel", "guests", "error"}."""
+    h = {"pkgs": [], "remove": [], "pve": "", "guests": [0, 0]}
+    errs = []
+    for ln in out.splitlines():
+        if ln.startswith("PVE "):
+            h["pve"] = ln[4:].strip()
+        elif ln.startswith("!! "):
+            errs.append(ln[3:].strip())
+        elif ln.startswith("KERNEL "):
+            p = ln.split()
+            h["kernel"] = {"running": p[1] if len(p) > 1 else "", "newest": p[2] if len(p) > 2 and p[2] != "-" else ""}
+            h["reboot_flag"] = len(p) > 3 and p[3] == "1"
+        elif ln.startswith("GUESTS "):
+            p = ln.split()
+            h["guests"] = [int(x) if x.isdigit() else 0 for x in p[1:3]]
+        elif ln.startswith("| Inst "):
+            # Inst libssl3 [3.0.11-1~deb12u2] (3.0.15-1~deb12u1 Debian-Security:12/stable-security [amd64])
+            m = re.match(r"^\| Inst (\S+)(?: \[([^\]]*)\])? \((\S+) ([^\[)]*)", ln)
+            if m:
+                h["pkgs"].append({"name": m.group(1), "from": m.group(2) or "", "to": m.group(3),
+                                  "security": "security" in m.group(4).lower(), "new": not m.group(2)})
+        elif ln.startswith("| Remv "):
+            h["remove"].append(ln.split()[2])
+    if errs:
+        h["error"] = "; ".join(errs)[:400]
+        if "401" in h["error"] and "enterprise.proxmox.com" in h["error"]:
+            h["error"] += (" (the Proxmox enterprise repository needs a subscription: in Proxmox > node > Updates > "
+                           "Repositories, disable 'enterprise' and add 'No-Subscription')")
+    h["new_kernel"] = any(KERNEL_PKG.match(p["name"]) for p in h["pkgs"])
+    k = h.get("kernel") or {}
+    h["reboot"] = bool(h.pop("reboot_flag", False) or (k.get("running") and k.get("newest") and k["running"] != k["newest"]))
+    return h
+
+
 def parse_vms(out):
     """VM lines from a full check (script 3): {id: {"os": ostype, "status": ..., "host": computer name or ""}}."""
     vms = {}
@@ -459,7 +548,24 @@ def check(cust, host, ids=None):
         if not ids and r["script"] >= 3:
             r["vms"] = parse_vms(out)
         r.pop("error", None)
-    return _edit_results(hkey(cust, host), good)
+    out = _edit_results(hkey(cust, host), good)
+    if not ids and int(out.get("script") or 0) >= 5 and not out.get("host_job"):
+        out = host_check(cust, host)
+    return out
+
+
+def host_check(cust, host):
+    """What apt full-upgrade would install on the Proxmox host itself (script 5). Saved under results["host"]."""
+    c = _conf_or_fail(cust, host)
+    try:
+        out = _ssh(c, "host-check", 900)
+        if "\nEND" not in out:
+            raise PveError("The host stopped answering part-way through the check.")
+        h = parse_host_check(out)
+    except PveError as e:
+        h = dict(results(cust, host).get("host") or {}, error=str(e))
+    h["at"] = time.time()
+    return _edit_results(hkey(cust, host), lambda r: r.update(host=h))
 
 
 def check_async(cust, host, ids=None):
@@ -486,37 +592,184 @@ def checking(cust, host):
         return hkey(cust, host) in _busy
 
 
-def install(cust, host, ids, user):
-    """Start installing updates in the given containers ("all" = every container with updates waiting)."""
-    c = _conf_or_fail(cust, host)
-    r = results(cust, host)
-    have = {i for i, x in r.get("cts", {}).items() if x.get("pkgs")}
-    want = sorted(have, key=int) if ids == "all" else [i for i in str(ids).split(",") if i]
-    if not want:
-        raise PveError("No container has updates waiting.")
-    if not IDS_RE.match(",".join(want)) or not set(want) <= set(r.get("cts", {})):
-        raise PveError("Unknown container.")
+def _queue(r):
+    return [q for q in (r.get("queue") or []) if isinstance(q, dict) and q.get("id")]
+
+
+def _start(cust, host, c, want, user, chained=False):
+    """Ask the host to start one install job. Returns True, or "busy" when the host is already installing."""
     out = _ssh(c, "upgrade " + ",".join(want), 60)
     if out.startswith("BUSY"):
-        raise PveError("The host is already installing updates. Try again when that has finished.")
+        return "busy"
     if not out.startswith("STARTED"):
         raise PveError("The host didn't start the job: " + out.strip()[:200])
 
     def mark(r):
-        r["job"] = {"ids": want, "started": time.time(), "user": user}
+        r["job"] = {"ids": want, "started": time.time(), "user": user, "chained": chained}
+        r["queue"] = [q for q in _queue(r) if q["id"] not in want]
+        r.pop("queue_error", None)
     _edit_results(hkey(cust, host), mark)
     A.audit({"action": "pve-updates-install", "customer": cust, "machine": host, "user": user,
-             "result": "started: CT " + ", ".join(want)})
+             "result": ("started from the queue: CT " if chained else "started: CT ") + ", ".join(want)})
+    return True
+
+
+def install(cust, host, ids, user):
+    """Start installing updates in the given containers ("all" = every container with updates waiting).
+    Hub 2.60.2: while the host is busy with another install, the containers are queued instead and start
+    on their own, one after another, when it finishes."""
+    c = _conf_or_fail(cust, host)
+    r = results(cust, host)
+    job = r.get("job") or {}
+    host_busy = bool(r.get("host_job"))
+    busy_ids = set(job.get("ids", [])) | {q["id"] for q in _queue(r)}
+    have = {i for i, x in r.get("cts", {}).items() if x.get("pkgs")}
+    want = sorted(have - busy_ids, key=int) if ids == "all" else [i for i in str(ids).split(",") if i]
+    if not want:
+        raise PveError("Every container with updates is already installing or queued." if busy_ids and ids == "all"
+                       else "No container has updates waiting.")
+    if not IDS_RE.match(",".join(want)) or not set(want) <= set(r.get("cts", {})):
+        raise PveError("Unknown container.")
+    want = [i for i in want if i not in busy_ids]
+    if not want:
+        return "That container is already installing or queued."
     n = len(want)
-    return (f"Installing updates in {n} container{'s' if n != 1 else ''} on {host}, one at a time, with a snapshot of each first. "
-            "This page shows the progress; nothing restarts.")
+    if not job and not host_busy:
+        started = _start(cust, host, c, want, user)
+        if started is True:
+            return (f"Installing updates in {n} container{'s' if n != 1 else ''} on {host}, one at a time, with a snapshot of each first. "
+                    "This page shows the progress; nothing restarts.")
+
+    def add(x):
+        x["queue"] = _queue(x) + [{"id": i, "user": user, "at": time.time()} for i in want]
+    _edit_results(hkey(cust, host), add)
+    A.audit({"action": "pve-updates-install", "customer": cust, "machine": host, "user": user,
+             "result": "queued: CT " + ", ".join(want)})
+    return (f"Queued CT {', '.join(want)} on {host}. "
+            + ("It starts on its own" if n == 1 else "They start on their own, one at a time,")
+            + " when the install that is running now has finished.")
+
+
+def _start_host(cust, host, c, user):
+    out = _ssh(c, "host-upgrade", 120)
+    if out.startswith("BUSY"):
+        return "busy"
+    if not out.startswith("STARTED"):
+        raise PveError("The host didn't start the job: " + out.strip()[:200])
+
+    def mark(r):
+        r["host_job"] = {"started": time.time(), "user": user}
+        r.pop("host_queued", None)
+        r.pop("queue_error", None)
+    _edit_results(hkey(cust, host), mark)
+    A.audit({"action": "pve-host-updates-install", "customer": cust, "machine": host, "user": user, "result": "started"})
+    return True
+
+
+def host_install(cust, host, user):
+    """Install updates on the Proxmox host itself (apt full-upgrade). Never restarts the host. Queued while busy."""
+    c = _conf_or_fail(cust, host)
+    r = results(cust, host)
+    h = r.get("host") or {}
+    if not h.get("pkgs"):
+        raise PveError("The host has no updates waiting.")
+    core = [x for x in h.get("remove", []) if re.match(r"^(proxmox-ve|pve-|qemu-server|libpve-)", x)]
+    if core:
+        raise PveError(f"This upgrade would remove Proxmox packages ({', '.join(core)}). Install it by hand instead.")
+    if r.get("host_job") or r.get("host_queued"):
+        return "The host's own updates are already installing or queued."
+    if not r.get("job") and not _queue(r):
+        if _start_host(cust, host, c, user) is True:
+            return (f"Installing {len(h['pkgs'])} update(s) on {host} itself (apt full-upgrade). Containers and VMs keep "
+                    "running and the host is not restarted. This page shows the progress.")
+    _edit_results(hkey(cust, host), lambda x: x.update(host_queued={"user": user, "at": time.time()}))
+    A.audit({"action": "pve-host-updates-install", "customer": cust, "machine": host, "user": user, "result": "queued"})
+    return f"Queued the updates for {host} itself. They start on their own once the container installs have finished."
+
+
+def host_unqueue(cust, host, user):
+    _edit_results(hkey(cust, host), lambda x: x.pop("host_queued", None))
+    A.audit({"action": "pve-host-updates-unqueue", "customer": cust, "machine": host, "user": user, "result": "ok"})
+    return f"The updates for {host} itself are no longer queued. Nothing was installed."
+
+
+def poll_host(cust, host):
+    """Follow the host's own install job; when it ends, record it, check the host again and start any queue."""
+    r = results(cust, host)
+    job = r.get("host_job")
+    c = host_conf(cust, host)
+    if not job or not c:
+        return r
+    try:
+        out = _ssh(c, "host-status", 60)
+        state, sts = parse_status(out)
+    except PveError as e:
+        if time.time() - job.get("started", 0) > 6 * 3600:
+            _edit_results(hkey(cust, host), lambda x: (x.pop("host_job", None),
+                                                      x.update(last_host_job={"error": str(e), "at": time.time()})))
+        return results(cust, host)
+    me = sts.get("host", {})
+    if state in ("active", "activating", "reloading") or me.get("state") in ("queued", "running") and \
+            time.time() - job.get("started", 0) < 120:
+        return _edit_results(hkey(cust, host), lambda x: x.get("host_job") and x["host_job"].update(progress=me))
+
+    def finish(x):
+        x.pop("host_job", None)
+        x["last_host_job"] = {"started": job["started"], "at": time.time(), "user": job.get("user", ""), **me}
+    _edit_results(hkey(cust, host), finish)
+    ok = me.get("state") == "done" and me.get("rc") == 0
+    A.audit({"action": "pve-host-updates-install", "customer": cust, "machine": host, "user": job.get("user", ""),
+             "result": "finished ok" if ok else f"failed (exit {me.get('rc')})"})
+    host_check(cust, host)
+    start_queued(cust, host)
+    return results(cust, host)
+
+
+def unqueue(cust, host, ids, user):
+    """Take containers back out of the queue (before they have started)."""
+    gone = [i for i in str(ids).split(",") if i]
+
+    def rm(x):
+        x["queue"] = [q for q in _queue(x) if q["id"] not in gone]
+    _edit_results(hkey(cust, host), rm)
+    A.audit({"action": "pve-updates-unqueue", "customer": cust, "machine": host, "user": user,
+             "result": "removed from the queue: CT " + ", ".join(gone)})
+    return f"CT {', '.join(gone)} taken out of the queue. Nothing was installed there."
+
+
+def start_queued(cust, host):
+    """Start the queued containers as one job, if the host isn't busy. Drops ones that no longer need updates."""
+    c = host_conf(cust, host)
+    r = results(cust, host)
+    q = _queue(r)
+    if not c or r.get("job") or r.get("host_job"):
+        return False
+    if not q:
+        return r.get("host_queued") and _start_host(cust, host, c, r["host_queued"].get("user", "")) is True
+    cts = r.get("cts", {})
+    want = [x["id"] for x in q if cts.get(x["id"], {}).get("pkgs")]
+    if not want:
+        _edit_results(hkey(cust, host), lambda x: x.pop("queue", None))
+        return False
+    users = ", ".join(dict.fromkeys(x.get("user", "") for x in q if x["id"] in want and x.get("user")))
+    try:
+        return _start(cust, host, c, want, users, chained=True) is True
+    except PveError as e:
+        _edit_results(hkey(cust, host), lambda x: x.update(queue_error=str(e)))
+        log.warning("couldn't start queued container updates on %s: %s", host, e)
+        return False
 
 
 def poll(cust, host):
     """Follow a running install job. When it ends, record the outcome and check those containers again."""
     r = results(cust, host)
+    if r.get("host_job"):
+        return poll_host(cust, host)
     job = r.get("job")
     if not job:
+        if _queue(r) or r.get("host_queued"):
+            start_queued(cust, host)
+            return results(cust, host)
         return r
     c = host_conf(cust, host)
     if not c:
@@ -537,13 +790,25 @@ def poll(cust, host):
 
     def finish(x):
         x.pop("job", None)
-        x["last_job"] = {"ids": job["ids"], "started": job["started"], "at": time.time(), "user": job.get("user", ""), "cts": mine}
+        prev = x.get("last_job") or {}
+        if job.get("chained") and not prev.get("error") and prev.get("ids"):
+            # started from the queue: keep the earlier containers' results in "Last install" too
+            ids = [i for i in prev["ids"] if i not in job["ids"]] + job["ids"]
+            cts = {**{i: v for i, v in prev.get("cts", {}).items() if i not in job["ids"]}, **mine}
+            x["last_job"] = {"ids": ids, "started": prev.get("started", job["started"]), "at": time.time(),
+                             "user": job.get("user", ""), "cts": cts}
+        else:
+            x["last_job"] = {"ids": job["ids"], "started": job["started"], "at": time.time(), "user": job.get("user", ""), "cts": mine}
     _edit_results(hkey(cust, host), finish)
     ok = [i for i, s in mine.items() if s.get("state") == "done" and s.get("rc") == 0]
     bad = [i for i in job["ids"] if i not in ok]
     A.audit({"action": "pve-updates-install", "customer": cust, "machine": host, "user": job.get("user", ""),
              "result": f"finished: {len(ok)} ok" + (f", failed CT {', '.join(bad)}" if bad else "")})
-    return check(cust, host, ",".join(job["ids"]))
+    out = check(cust, host, ",".join(job["ids"]))
+    if _queue(out) or out.get("host_queued"):
+        start_queued(cust, host)
+        return results(cust, host)
+    return out
 
 
 _last_poll = {}
@@ -579,6 +844,10 @@ def due():
         try:
             if r.get("job"):
                 poll(cust, host)
+            elif r.get("host_job"):
+                poll_host(cust, host)
+            elif _queue(r) or r.get("host_queued"):
+                start_queued(cust, host)
             elif time.time() - max(r.get("at", 0), r.get("tried_at", 0)) >= EVERY - 300:
                 r = check(cust, host)
                 done.append(f"{host}: " + (r.get("error") or f"{sum(1 for x in r.get('cts', {}).values() if x.get('pkgs'))} with updates"))
@@ -618,6 +887,13 @@ def cell(cust, host, ctid, running, is_vm, csrf):
     if ctid in job.get("ids", []):
         st = (job.get("progress") or {}).get(ctid, {}).get("state", "queued")
         return f"<span class='badge'>{'installing...' if st == 'running' else 'done' if st == 'done' else 'waiting its turn'}</span>"
+    queued = [q["id"] for q in _queue(r)]
+    if ctid in queued:
+        return (f"<span class='badge' title='Starts on its own when the install that is running now has finished'>queued</span> "
+                f"<form method=post action=/actions/pve-updates style='display:inline'>"
+                f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=op value=unqueue><input type=hidden name=c value='{esc(cust)}'>"
+                f"<input type=hidden name=host value='{esc(host)}'><input type=hidden name=ids value='{esc(ctid)}'>"
+                "<button class=sec style='padding:2px 8px;font-size:12px'>Take out of queue</button></form>")
     x = r.get("cts", {}).get(ctid)
     if not x:
         return "<span class=muted title='Not checked yet'>-</span>"
@@ -633,12 +909,15 @@ def cell(cust, host, ctid, running, is_vm, csrf):
     sec = sum(1 for p in pk if p.get("security"))
     title = "\n".join(f"{p['name']} {p.get('from', '')} -> {p['to']}{' (security)' if p.get('security') else ''}" for p in pk[:40])
     title += f"\n... and {len(pk) - 40} more" if len(pk) > 40 else ""
-    btn = ""
-    if not job:
-        btn = (f"<form method=post action=/actions/pve-updates style='display:inline' onsubmit=\"return confirm({esc(json.dumps(f'Install {len(pk)} update(s) in CT {ctid}? A snapshot is taken first where the storage allows. Nothing restarts.'))})\">"
-               f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=op value=install><input type=hidden name=c value='{esc(cust)}'>"
-               f"<input type=hidden name=host value='{esc(host)}'><input type=hidden name=ids value='{esc(ctid)}'>"
-               "<button class=sec style='padding:2px 8px;font-size:12px'>Install</button></form>")
+    # hub 2.60.2: while another install runs, the button queues this one instead of disappearing
+    busy = job or r.get("host_job")
+    q = (f"Queue {len(pk)} update(s) in CT {ctid}? It starts on its own when the install that is running now has finished. "
+         "A snapshot is taken first where the storage allows. Nothing restarts.") if busy else \
+        f"Install {len(pk)} update(s) in CT {ctid}? A snapshot is taken first where the storage allows. Nothing restarts."
+    btn = (f"<form method=post action=/actions/pve-updates style='display:inline' onsubmit=\"return confirm({esc(json.dumps(q))})\">"
+           f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=op value=install><input type=hidden name=c value='{esc(cust)}'>"
+           f"<input type=hidden name=host value='{esc(host)}'><input type=hidden name=ids value='{esc(ctid)}'>"
+           f"<button class=sec style='padding:2px 8px;font-size:12px'>{'Queue' if busy else 'Install'}</button></form>")
     return (f"<span class='badge {'bad' if sec else 'warn'}' title='{esc(title)}'>{len(pk)} update{'s' if len(pk) != 1 else ''}"
             f"{f' ({sec} security)' if sec else ''}</span> {btn}{rb}")
 
@@ -670,10 +949,10 @@ small script; that script uses Proxmox's <code>pct exec</code> to ask each conta
 <p><b>2.</b> The host's IP address (the one you open Proxmox on): <input name=addr value='{esc(addr)}' placeholder='e.g. 10.0.80.5' size=18 required>
 SSH port <input name=port value='{esc(port)}' size=4> <button>Test and save</button></p></form></details>"""
     r = results(cust, host)
-    if r.get("job"):
+    if r.get("job") or _queue(r) or r.get("host_job") or r.get("host_queued"):
         poll_async(cust, host)
     parts = []
-    if checking(cust, host) and not r.get("job"):
+    if checking(cust, host) and not r.get("job") and not r.get("host_job"):
         parts.append("<b>Checking for updates now...</b> refresh in a minute.")
     elif r.get("at"):
         parts.append(f"Updates last checked successfully {_age(r['at'])}.")
@@ -687,18 +966,31 @@ SSH port <input name=port value='{esc(port)}' size=4> <button>Test and save</but
         except Exception:
             paste = ""
         parts.append("<details style='display:inline'><summary><span class='badge warn'>update the script on the host</span></summary>"
-                     "<p class=muted>The new script also tells the hub which VMs run Windows, so it can show which ones have no agent, "
-                     "and lets the hub install the agent inside them with one click (through the QEMU guest agent).</p>"
+                     "<p class=muted>The new script also checks the Proxmox host itself for updates and can install them "
+                     "(apt full-upgrade, never restarting the host), tells the hub which VMs run Windows, and lets the hub "
+                     "install the agent inside them with one click (through the QEMU guest agent).</p>"
                      f"<p class=muted>Paste this into {hid} &gt; Shell (same as setting up; safe to repeat):</p>"
                      f"<textarea readonly rows=4 style='width:100%;font-family:monospace;font-size:11px' onclick='this.select()'>{paste}</textarea></details>")
     job = r.get("job")
-    waiting = sorted((i for i, x in r.get("cts", {}).items() if x.get("pkgs")), key=int)
+    queued = [q["id"] for q in _queue(r)]
+    waiting = sorted((i for i, x in r.get("cts", {}).items() if x.get("pkgs") and i not in queued
+                      and i not in (job or {}).get("ids", [])), key=int)
     btns = ""
     if job:
         prog = job.get("progress") or {}
         nd = sum(1 for i in job["ids"] if prog.get(i, {}).get("state") == "done")
         parts.append(f"<b>Installing updates</b> in CT {esc(', '.join(job['ids']))}: {nd} of {len(job['ids'])} done "
                      f"(started {_age(job['started'])}). The page updates as it goes.")
+    if queued:
+        parts.append(f"<b>Queued next:</b> CT {esc(', '.join(queued))}, started on their own when the host is free.")
+    if r.get("queue_error"):
+        parts.append(f"<span class='badge bad'>couldn't start the queue</span> <span class=muted>{esc(r['queue_error'])}</span>")
+    if job or queued or r.get("host_job") or r.get("host_queued"):
+        if waiting:
+            conf = f"Queue updates in {len(waiting)} more container(s) on {host} (CT {', '.join(waiting)})? They start on their own, one at a time, when the install that is running now has finished. Nothing restarts."
+            btns += (f"<form method=post action=/actions/pve-updates style='display:inline' onsubmit=\"return confirm({esc(json.dumps(conf))})\">"
+                     f"{hidden}<input type=hidden name=op value=install><input type=hidden name=ids value=all>"
+                     f"<button>Queue the rest ({len(waiting)} container{'s' if len(waiting) != 1 else ''})</button></form> ")
     else:
         btns += (f"<form method=post action=/actions/pve-updates style='display:inline'>{hidden}<input type=hidden name=op value=check>"
                  "<button class=sec>Check now</button></form> ")
@@ -731,5 +1023,76 @@ SSH port <input name=port value='{esc(port)}' size=4> <button>Test and save</but
                     "titt_before_update snapshot in Proxmox.</p></details>")
     forget_f = (f"<form method=post action=/actions/pve-updates style='display:inline' onsubmit=\"return confirm({esc(json.dumps(f'Stop checking {host} for container updates?'))})\">"
                 f"{hidden}<input type=hidden name=op value=forget><button class=sec style='font-size:12px;padding:2px 8px'>Forget</button></form>")
+    what = "containers and the host itself" if int(r.get("script") or 0) >= 5 else "containers only"
     return (f"<div style='margin-top:10px'><p class=muted style='margin:0 0 6px'>{' '.join(parts)} "
-            f"Checked every 6 hours, containers only (via {esc(c.get('addr', ''))}).</p>{btns}{forget_f}{last}</div>")
+            f"Checked every 6 hours, {what} (via {esc(c.get('addr', ''))}).</p>{btns}{forget_f}{last}"
+            f"{host_part(cust, host, r, hidden)}</div>")
+
+
+def host_part(cust, host, r, hidden):
+    """The Proxmox host's own updates (script 5): count, kernel/restart warning, Install (or Queue), last run."""
+    h = r.get("host")
+    hj, hq = r.get("host_job"), r.get("host_queued")
+    if not h and not hj:
+        return ""
+    pk = (h or {}).get("pkgs") or []
+    sec = sum(1 for p in pk if p.get("security"))
+    k = (h or {}).get("kernel") or {}
+    out = [f"<b>{esc(host)} itself</b>" + (f" <span class=muted>({esc(h['pve'])})</span>" if (h or {}).get("pve") else "") + ": "]
+    if hj:
+        prog = (hj.get("progress") or {}).get("state", "queued")
+        out.append(f"<span class=badge>{'installing...' if prog == 'running' else 'starting...'}</span> "
+                   f"<span class=muted>apt full-upgrade, started {_age(hj['started'])}. Containers and VMs keep running. "
+                   "If the hub itself runs on this host, this page may stop answering for a moment while Proxmox's own "
+                   "services restart; the install carries on.</span>")
+    elif h.get("error") and not pk:
+        out.append(f"<span class='badge bad'>couldn't check</span> <span class=muted>{esc(h['error'])}</span>")
+    elif not pk:
+        out.append("<span class='badge ok'>up to date</span>")
+    else:
+        title = "\n".join(f"{p['name']} {p.get('from') or '(new)'} -> {p['to']}{' (security)' if p.get('security') else ''}" for p in pk[:40])
+        title += f"\n... and {len(pk) - 40} more" if len(pk) > 40 else ""
+        out.append(f"<span class='badge {'bad' if sec else 'warn'}' title='{esc(title)}'>{len(pk)} update{'s' if len(pk) != 1 else ''}"
+                   f"{f' ({sec} security)' if sec else ''}</span>")
+        if h.get("new_kernel"):
+            out.append(" <span class='badge warn' title='A restart of the host is needed to start using it'>new kernel</span>")
+        if h.get("error"):
+            out.append(f" <span class=muted>(last check: {esc(h['error'])})</span>")
+    if h and h.get("reboot") and not hj:
+        g = h.get("guests") or [0, 0]
+        out.append(f" <span class='badge warn'>restart needed</span> <span class=muted>running kernel {esc(k.get('running', '?'))}, "
+                   f"newest installed {esc(k.get('newest', '?'))}. The hub never restarts a Proxmox host. Restart it yourself "
+                   f"at a quiet time (Proxmox &gt; {esc(host)} &gt; Reboot): that stops its {g[0]} running container(s) and "
+                   f"{g[1]} VM(s) for a few minutes, including the hub if it runs here.</span>")
+    btn = ""
+    core = [x for x in (h or {}).get("remove", []) if re.match(r"^(proxmox-ve|pve-|qemu-server|libpve-)", x)]
+    if hq:
+        btn = (f"<span class=badge>queued</span> <span class=muted>starts on its own after the container installs.</span> "
+               f"<form method=post action=/actions/pve-updates style='display:inline'>{hidden}<input type=hidden name=op value=host-unqueue>"
+               "<button class=sec style='padding:2px 8px;font-size:12px'>Take out of queue</button></form>")
+    elif core:
+        btn = (f"<div class='notice err'>This upgrade would <b>remove</b> Proxmox packages ({esc(', '.join(core))}), which usually "
+               "means the host's package sources are wrong. The hub won't install it. Check Proxmox &gt; node &gt; Updates &gt; "
+               "Repositories, then run <code>apt full-upgrade</code> in the host's Shell and read what it says.</div>")
+    elif pk and not hj:
+        busy = r.get("job") or _queue(r)
+        conf = (f"{'Queue' if busy else 'Install'} {len(pk)} update(s) on the Proxmox host {host} itself (apt full-upgrade, as Proxmox recommends)? "
+                + ("They start on their own once the container installs have finished. " if busy else "")
+                + "Containers and VMs keep running and the host is NOT restarted. "
+                + ("A new kernel is included: it is only used after you restart the host yourself, at a quiet time. " if h.get("new_kernel") else "")
+                + "If the hub runs on this host, its page may pause briefly while Proxmox's services restart.")
+        btn = (f"<form method=post action=/actions/pve-updates style='display:inline' onsubmit=\"return confirm({esc(json.dumps(conf))})\">"
+               f"{hidden}<input type=hidden name=op value=host-install>"
+               f"<button class=sec style='padding:2px 8px;font-size:12px'>{'Queue host updates' if busy else 'Install host updates'}</button></form>")
+    lh = r.get("last_host_job")
+    last = ""
+    if lh and not hj:
+        if lh.get("error"):
+            last = f"<p class=muted>Last host install: couldn't follow it ({esc(lh['error'])}). See /var/log/titt-ct-updates/host.log on the host.</p>"
+        else:
+            ok = lh.get("state") == "done" and lh.get("rc") == 0
+            last = (f"<details{'' if ok else ' open'}><summary>Last host install, {_age(lh.get('at'))}: "
+                    f"<span class='badge {'ok' if ok else 'bad'}'>{'done' if ok else 'failed'}</span></summary>"
+                    f"<pre style='font-size:11px;white-space:pre-wrap;margin:4px 0'>{esc(chr(10).join(lh.get('log', [])[-(30 if not ok else 10):]))}</pre>"
+                    "<p class=muted>Full log on the host in /var/log/titt-ct-updates/host.log.</p></details>")
+    return f"<p style='margin:8px 0 4px'>{''.join(out)} {btn}</p>{last}"

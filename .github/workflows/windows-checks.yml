@@ -1,0 +1,74 @@
+# The Windows side, on a real Windows machine (GitHub's windows-latest runner, thrown away after each run):
+#   1. every agent script parses in Windows PowerShell 5.1 (what PCs and servers have) and PowerShell 7;
+#   2. the job channel end-to-end test with the agent in Windows PowerShell 5.1, then PowerShell 7;
+#   3. Install-Monitoring.ps1 installed for real: exporter, firewall, SYSTEM tasks, textfile metrics, close WinRM.
+name: windows-checks
+on:
+  pull_request:
+    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/windows/**",
+            ".github/workflows/windows-checks.yml"]
+  push:
+    branches-ignore: [main]
+    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/windows/**",
+            ".github/workflows/windows-checks.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scripts parse in Windows PowerShell 5.1 and PowerShell 7
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File step3\tests\windows\Parse-Scripts.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          pwsh.exe -NoProfile -File step3\tests\windows\Parse-Scripts.ps1
+          if ($LASTEXITCODE) { exit 1 }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python packages
+        run: python -m pip install -q requests pydantic cryptography tzdata
+
+      - name: Job channel test, agent in Windows PowerShell 5.1
+        env:
+          PWSH: powershell.exe
+          PYTHONUTF8: "1"
+        run: python step3/tests/test_agent_channel.py
+
+      - name: Job channel test, agent in PowerShell 7
+        env:
+          PWSH: pwsh.exe
+          PYTHONUTF8: "1"
+        run: python step3/tests/test_agent_channel.py
+
+      - name: Get promtool and the hub's close-WinRM script
+        shell: pwsh
+        run: |
+          $z = "$env:RUNNER_TEMP\prom.zip"
+          Invoke-WebRequest https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.windows-amd64.zip -OutFile $z
+          Expand-Archive $z "$env:RUNNER_TEMP\prom"
+          python -c "import ast,sys; t=ast.parse(open('step3/app/agent_jobs.py',encoding='utf-8').read()); v=[n.value.value for n in t.body if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='CLOSE_WINRM'][0]; open(sys.argv[1],'w',encoding='utf-8-sig').write(v)" "$env:RUNNER_TEMP\close-winrm.ps1"
+
+      - name: Install the agent for real and check it (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          & .\step3\tests\windows\Test-WindowsInstall.ps1 -Promtool "$env:RUNNER_TEMP\prom\prometheus-3.1.0.windows-amd64\promtool.exe" -CloseWinrmScript "$env:RUNNER_TEMP\close-winrm.ps1"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Logs (on failure)
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($f in "C:\ProgramData\monitoring\agent-install.log", "C:\ProgramData\monitoring\textfile\inventory.prom",
+                         "C:\ProgramData\monitoring\textfile\events.prom", "C:\ProgramData\monitoring\textfile\backup.prom") {
+            if (Test-Path $f) { "===== $f"; Get-Content $f -Tail 80 }
+          }

@@ -5,12 +5,12 @@
 ```
 customer Prometheus ──remote_write──► hub Prometheus ── evaluates customer_rules.yml for ALL customers
                                             │
-                                    hub Alertmanager ──webhook──► alert-assistant (127.0.0.1:5001)
+                                    hub Alertmanager ──webhook──► monitoring-hub (127.0.0.1:5001)
                                             │                         │ 1. pulls a snapshot of the machine from Prometheus
                                             │                         │ 2. asks Claude for diagnosis + fix + prevention
                                             │                         └ 3. emails you (plain email if Claude is unavailable)
                                             └─(assistant itself broken)──► plain email
-weekly-report.timer (Mon 07:00) ──► one "health & preventative actions" email per customer
+monitoring-hub scheduler (Mon 07:00) ──► one "health & preventative actions" email per customer
 ```
 
 * Alerts now run **on the hub** for every customer, so new customers get alerts
@@ -34,7 +34,7 @@ weekly-report.timer (Mon 07:00) ──► one "health & preventative actions" em
    ```
    cp hub-config/alertmanager.yml /etc/alertmanager/
    amtool check-config /etc/alertmanager/alertmanager.yml && systemctl restart alertmanager
-   systemctl start alert-assistant weekly-report.timer
+   systemctl start monitoring-hub
    ```
 5. On each **customer** Prometheus, add the `write_relabel_configs` block from
    `customer-remote-write-addition.yml` under `remote_write`, check config, restart.
@@ -46,9 +46,9 @@ weekly-report.timer (Mon 07:00) ──► one "health & preventative actions" em
   amtool alert add TestAlert severity=warning customer="Brightwell Ltd" instance=BWLHV003 \
     --annotation=summary="Test alert, please ignore" --alertmanager.url=http://127.0.0.1:9093
   ```
-  An AI-written email should arrive within ~1 minute. `journalctl -u alert-assistant -f` shows progress.
-* Weekly report now: `systemctl start weekly-report` (or
-  `sudo -u alert-assistant bash -c 'set -a; . /etc/alert-assistant/config.env; cd /opt/alert-assistant/app; /opt/alert-assistant/venv/bin/python weekly_report.py "Brightwell Ltd"'`).
+  An AI-written email should arrive within ~1 minute. `journalctl -u monitoring-hub -f` shows progress.
+* Weekly report now:
+  `sudo -u alert-assistant bash -c 'set -a; . /etc/alert-assistant/config.env; cd /opt/alert-assistant/app; /opt/alert-assistant/venv/bin/python weekly_report.py "Brightwell Ltd"'`.
 
 ## Investigate a CPU spike (or any busy period)
 

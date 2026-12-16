@@ -112,11 +112,11 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(Modifier.width(360.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 val k = RoundedCornerShape(20.dp)
-                TvKpi("Needs you", needs.size, if (needs.any { (it.num("score") ?: 0.0) >= 80 }) Titt.Bad else if (needs.isNotEmpty()) Titt.Warn else Titt.Ok,
+                TvKpi("Needs you", needs.size, if (needs.any { (it.num("score") ?: 0.0) >= 80 }) toneColors(Tone.Bad).first else if (needs.isNotEmpty()) toneColors(Tone.Warn).first else toneColors(Tone.Ok).first,
                     Modifier.weight(1f).tvTile(k, { openTab("today") }, first))
-                TvKpi("Alerts firing", alerts.size, if (crit > 0) Titt.Bad else if (alerts.isNotEmpty()) Titt.Warn else Titt.Ok,
+                TvKpi("Alerts firing", alerts.size, if (crit > 0) toneColors(Tone.Bad).first else if (alerts.isNotEmpty()) toneColors(Tone.Warn).first else toneColors(Tone.Ok).first,
                     Modifier.weight(1f).tvTile(k, { openTab("alerts") }), if (crit > 0) "$crit critical" else "")
-                TvKpi("Machines down", down.size, if (down.isNotEmpty()) Titt.Bad else Titt.Ok, Modifier.weight(1f).tvTile(k, { openTab("machines") }), "of ${machines.size}")
+                TvKpi("Machines down", down.size, if (down.isNotEmpty()) toneColors(Tone.Bad).first else toneColors(Tone.Ok).first, Modifier.weight(1f).tvTile(k, { openTab("machines") }), "of ${machines.size}")
                 TvKpi("Fixed by TITT", fixed, Color(0xFF53B1FD), Modifier.weight(1f).tvTile(k, { openTab("today") }), "since 6pm")
             }
             Column(Modifier.weight(1f).fillMaxHeight().background(TvCard, RoundedCornerShape(20.dp)).padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -146,7 +146,7 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxWidth().padding(3.dp).tvTile(r, { if (m.isNotEmpty()) openMachine(c, m) else openTab("alerts") })
                                 .background(Color(0x14FFFFFF), r).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            Box(Modifier.size(12.dp).background(if (sev == "critical" || sev == "Down") Titt.Bad else Titt.Warn, CircleShape))
+                            Box(Modifier.size(12.dp).background(if (sev == "critical" || sev == "Down") toneColors(Tone.Bad).first else toneColors(Tone.Warn).first, CircleShape))
                             Column(Modifier.weight(1f)) {
                                 Text(what, style = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp, color = TvText),
                                     maxLines = 3, overflow = TextOverflow.Ellipsis)

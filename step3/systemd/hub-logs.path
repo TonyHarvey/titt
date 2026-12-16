@@ -1,0 +1,6 @@
+[Unit]
+Description=Set up, update or stop Grafana and Loki when asked on Settings > Hub upkeep > Logs and dashboards
+[Path]
+PathExists=/var/lib/alert-assistant/logs-setup/request.json
+[Install]
+WantedBy=multi-user.target

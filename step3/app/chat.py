@@ -64,6 +64,9 @@ Rules:
   driver, old driver, same driver on other PCs, signs of failing RAM/disk/heat, two security products clashing).
   Suggest "update-driver" with the culprit file name for a non-Microsoft driver, "memory-test" when it points at RAM,
   "disk-health" when it points at the disk.
+- Logs: "recent_log_lines" (for machines asked about, when the hub keeps logs) are that machine's event log / journal
+  warnings and errors from the last 24 hours, grouped with a count. Names and addresses are replaced with [user], [ip]
+  and so on; sign-in events are counts only. Quote the provider and event id when they explain the problem.
 - If nothing needs doing, return no actions. Never suggest more than 5.
 """
 
@@ -188,6 +191,13 @@ def _machine_detail(cust, inst):
         d["restart_pending_because"] = [l.get("reason") for l, _ in pend]
     try:
         d["installed_programs"] = _program_list(cust, inst)
+    except Exception:
+        pass
+    try:   # hub 2.62.0
+        import log_insight
+        ll = log_insight.ai_lines(cust, inst, minutes=24 * 60, limit=30)
+        if ll:
+            d["recent_log_lines"] = ll
     except Exception:
         pass
     return d
@@ -369,8 +379,24 @@ def _fmt(text):
     return "".join(out)
 
 
-EXAMPLES = ["What's wrong at acme this week?", "Why did ACME-DC01 restart?", "Which machines need a restart?",
-            "Clear the print queue on RECEPTION-PC", "Which alerts keep coming back?"]
+def examples():
+    """Example questions that name this hub's own customers and machines (not ones baked into the code)."""
+    cust, server, pc = "", "", ""
+    try:
+        import investigate_web as W
+        ms = W.machines_cached()
+        cust = W.cust_label(ms[0][0]) if ms else ""
+        names = [i.split(":")[0] for _, i in ms]
+        server = next((n for n in names if any(k in n.upper() for k in ("DC", "SRV", "SERVER"))), names[0] if names else "")
+        pc = next((n for n in names if n != server), "")
+    except Exception:
+        pass
+    out = [f"What's wrong at {cust} this week?" if cust else "What's wrong this week?",
+           f"Why did {server} restart?" if server else "Which machine restarted last?",
+           "Which machines need a restart?",
+           f"Clear the print queue on {pc}" if pc else "Which PCs are low on disk space?",
+           "Which alerts keep coming back?"]
+    return out
 
 
 def page(csrf, msg=""):
@@ -387,7 +413,7 @@ def page(csrf, msg=""):
                      f"usual confirm page with the exact commands. Links last 24 hours.</div></div>" if acts else "")
                   + notes + "</div>")
     ex = "".join(f"<button type=button class=sec style='margin:2px' onclick=\"var q=document.getElementById('q');q.value=this.textContent;q.focus()\">{esc(e)}</button>"
-                 for e in EXAMPLES)
+                 for e in examples())
     prov = "Gemini" if CFG["PROVIDER"] == "gemini" else "Claude"
     form = (f"<div class=card><form method=post action=/actions/chat onsubmit=\"this.querySelector('button[type=submit]').disabled=true;"
             f"this.querySelector('button[type=submit]').textContent='Thinking (up to a minute)...'\">"

@@ -18,6 +18,8 @@ The rules use label_replace(..., "instance", "$1", "machine", "(.*)") so it line
 hub restart doesn't briefly bring the alerts back; switching the setting off takes up to 15 minutes to undo.
 """
 import json
+import safefile
+import store
 import os
 import threading
 import time
@@ -40,14 +42,12 @@ _CACHE = {"mtime": None, "data": {}}
 
 def load():
     """The saved settings, re-read only when the file changes (pages ask once per machine card)."""
-    try:
-        mt = os.stat(FILE).st_mtime_ns
-    except OSError:
+    mt = store.changed(FILE)     # hub 2.57.0: in hub.db
+    if not mt:
         return {}
     if _CACHE["mtime"] != mt:
         try:
-            with open(FILE) as f:
-                d = json.load(f)
+            d = store.read(FILE)
             _CACHE.update(mtime=mt, data=d if isinstance(d, dict) else {})
         except (OSError, ValueError):
             return {}
@@ -100,8 +100,7 @@ def _refresh_guests():
     """{(customer, host instance): {guest id: {"name", "type", "hostname"}}} for every Proxmox and Hyper-V host:
     what the hosts report now, plus the saved list for hosts that don't answer."""
     try:
-        with open(SEEN) as f:
-            seen = json.load(f)
+        seen = store.read(SEEN)
         if not isinstance(seen, dict):
             seen = {}
     except (OSError, ValueError):
@@ -134,10 +133,7 @@ def _refresh_guests():
             changed = True
     if changed:
         try:
-            tmp = SEEN + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(seen, f, indent=1, sort_keys=True)
-            os.replace(tmp, SEEN)
+            store.save(SEEN, seen, indent=1, sort_keys=True)
         except OSError:
             pass
     out = {}
@@ -319,11 +315,7 @@ def set_(customer, inst, on, days, user):
             d[k] = {"customer": customer, "instance": inst, "days": n, "by": user, "at": int(time.time())}
             msg = (f"{name} is marked as switched off on purpose: being off won't alert, crashes and power losses still do"
                    + (f", and you'll be reminded if it stays off over {n} day{'s' if n != 1 else ''}." if n else "."))
-        os.makedirs(STATE_DIR, exist_ok=True)
-        tmp = FILE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(d, f, indent=1, sort_keys=True)
-        os.replace(tmp, FILE)
+        store.save(FILE, d, indent=1, sort_keys=True)
     try:
         import actions
         actions.audit({"customer": customer, "machine": name, "action": "switched-off-on-purpose",

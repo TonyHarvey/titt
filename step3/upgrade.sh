@@ -4,10 +4,11 @@ set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 echo ">> Upgrading hub to $(cat "$HERE/VERSION")"
 cp "$HERE"/app/*.py /opt/alert-assistant/app/
+cp "$HERE"/app/*.ps1 /opt/alert-assistant/app/ 2>/dev/null || true      # hub 2.58.0: TITT-Agent.ps1 (job channel)
 # hub 2.41.2: bundled fonts for the TITT look (served by the hub itself, no internet needed)
 mkdir -p /opt/alert-assistant/app/fonts && cp "$HERE"/app/fonts/* /opt/alert-assistant/app/fonts/
 # hub 2.33.0: QR code for two-factor sign-in (optional: without it the key is shown as text)
-/opt/alert-assistant/venv/bin/pip install -q qrcode >/dev/null 2>&1 || true
+/opt/alert-assistant/venv/bin/pip install -q qrcode cryptography >/dev/null 2>&1 || true
 cp "$HERE/hub-config/hub_rules.yml" "$HERE/hub-config/customer_rules.yml" "$HERE/hub-config/security_hygiene_rules.yml" /etc/prometheus/rules/
 promtool check rules /etc/prometheus/rules/*.yml >/dev/null
 cp "$HERE"/systemd/* /etc/systemd/system/ && systemctl daemon-reload
@@ -22,6 +23,15 @@ install -d -m 700 -o alert-assistant -g alert-assistant /var/lib/alert-assistant
 systemctl enable onboard.path >/dev/null 2>&1 || true
 systemctl restart onboard.path >/dev/null 2>&1 || true  # hub 2.44.0 watches phone-request.json too
 systemctl enable --now hub-backup.timer hub-backup.path hub-upgrade.path selfcheck.timer >/dev/null 2>&1 || true
+# hub 2.62.0: optional logs and dashboards (Grafana + Loki), switched on from Settings > Hub upkeep
+install -d -o alert-assistant -g alert-assistant /var/lib/alert-assistant/logs-setup
+systemctl enable --now hub-logs.path >/dev/null 2>&1 || true
+if grep -q '"state": *"on"' /var/lib/alert-assistant/logs-setup/status.json 2>/dev/null; then
+  # new dashboards and settings from this bundle (hub-logs.service does it, so the upgrade doesn't wait)
+  printf '{"op": "refresh", "user": "hub upgrade", "was": "on"}\n' > /var/lib/alert-assistant/logs-setup/request.json.new \
+    && chown alert-assistant:alert-assistant /var/lib/alert-assistant/logs-setup/request.json.new \
+    && mv /var/lib/alert-assistant/logs-setup/request.json.new /var/lib/alert-assistant/logs-setup/request.json
+fi
 [ -f /var/lib/alert-assistant/backup-status.json ] || systemctl start --no-block hub-backup.service || true
 if [ ! -f /etc/alert-assistant/tls/hub.crt ]; then
   install -d -m 750 -o root -g alert-assistant /etc/alert-assistant/tls
@@ -38,6 +48,11 @@ fi
 # hub 2.23.0: one service (monitoring-hub) instead of alert-assistant + investigate-web + six timers
 OLD="alert-assistant investigate-web weekly-report.timer vuln-watch.timer patch-night.timer monthly-report.timer ad-cleanup.timer watchers.timer"
 systemctl disable --now $OLD >/dev/null 2>&1 || true
+# hub 2.57.0: their unit files are no longer shipped; remove the copies older bundles left behind
+for u in alert-assistant.service investigate-web.service weekly-report vuln-watch patch-night monthly-report ad-cleanup watchers; do
+  case "$u" in *.service) rm -f "/etc/systemd/system/$u" ;; *) rm -f "/etc/systemd/system/$u.service" "/etc/systemd/system/$u.timer" ;; esac
+done
+systemctl daemon-reload
 systemctl enable monitoring-hub >/dev/null 2>&1
 systemctl restart prometheus monitoring-hub
 web_ok() { /opt/alert-assistant/venv/bin/python - <<'PY'

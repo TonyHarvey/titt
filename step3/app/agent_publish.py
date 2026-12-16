@@ -17,6 +17,8 @@ Settings per customer in STATE_DIR/agent-share.json.
 import hashlib
 import io
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -34,8 +36,7 @@ log = logging.getLogger("agent-publish")
 
 def _load():
     try:
-        with open(SETTINGS) as f:
-            return json.load(f)
+        return store.read(SETTINGS)
     except (OSError, ValueError):
         return {}
 
@@ -45,12 +46,7 @@ def settings(customer):
 
 
 def _save(customer, **kw):
-    d = _load()
-    d.setdefault(customer, {}).update(kw)
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(SETTINGS + ".tmp", "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(SETTINGS + ".tmp", SETTINGS)
+    store.update(SETTINGS, lambda d: d.setdefault(customer, {}).update(kw), {})
 
 
 def configure(customer, host, path, auto, user):

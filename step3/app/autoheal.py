@@ -13,6 +13,8 @@ Safeguards (hub 2.29.0, "self-healing playbooks"):
     (it's "paused": you get Approve buttons again) and emails you once with the likely root cause. Resume it on
     Settings > Auto-heal when it's sorted."""
 import json
+import safefile
+import store
 import os
 import time
 
@@ -33,18 +35,13 @@ SAFE = ["restart-service", "repair-textfile", "run-monitoring-tasks", "clear-pri
 
 def _load(path, default):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return default
 
 
 def _save(path, data):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    store.save(path, data, indent=1)
 
 
 def policies():
@@ -100,27 +97,13 @@ def resume(key, user):
 
 
 def log_run(entry):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_FILE, "a") as f:
-        f.write(json.dumps(entry) + "\n")
+    store.append(LOG_FILE, entry)    # hub 2.57.0: in hub.db
 
 
 def recent_runs(days=7, customer=None, machine=None):
     since = time.time() - days * 86400
-    out = []
-    try:
-        with open(LOG_FILE) as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if e.get("t", 0) >= since and (not customer or e.get("customer") == customer) \
-                        and (not machine or e.get("machine") == machine):
-                    out.append(e)
-    except OSError:
-        pass
-    return out
+    return [e for e in store.read_log(LOG_FILE, since=since)
+            if (not customer or e.get("customer") == customer) and (not machine or e.get("machine") == machine)]
 
 
 def _notify_paused(labels, fix_title, runs):

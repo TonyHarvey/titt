@@ -2,6 +2,8 @@
 ("ignore this" links).
 """
 import json
+import safefile
+import store
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,24 +22,17 @@ KEY_LABELS = ("customer", "alertname", "instance", "vm", "service", "volume", "p
 
 # ------------------------------------------------------------------ history
 def record(alert):
-    os.makedirs(STATE_DIR, exist_ok=True)
     lab = alert.get("labels", {})
     row = {"t": int(time.time()), "status": alert.get("status"), "fp": alert.get("fingerprint", ""),
            "start": alert.get("startsAt"), "end": alert.get("endsAt"),
            "labels": {k: lab[k] for k in KEY_LABELS + ("severity",) if k in lab},
            "summary": alert.get("annotations", {}).get("summary", "")}
-    with open(HISTORY, "a") as f:
-        f.write(json.dumps(row) + "\n")
+    store.append(HISTORY, row)       # hub 2.57.0: in hub.db, indexed by time
 
 
 def history(since=0, until=None):
     until = until or time.time() + 1
-    try:
-        with open(HISTORY) as f:
-            rows = [json.loads(x) for x in f if x.strip()]
-    except OSError:
-        return []
-    return [r for r in rows if since <= r["t"] < until]
+    return [r for r in store.read_log(HISTORY, since=since, until=until) if isinstance(r, dict)]
 
 
 # ----------------------------------------------------------------- episodes
@@ -159,16 +154,14 @@ def flapping_state(alert):
     if n < FLAP_COUNT:
         return None
     try:
-        with open(FLAP_FILE) as f:
-            told = json.load(f)
+        told = store.read(FLAP_FILE)
     except (OSError, ValueError):
         told = {}
     told = {k: v for k, v in told.items() if time.time() - v < FLAP_QUIET}
     if fp in told:
         return "quiet"
     told[fp] = time.time()
-    with open(FLAP_FILE, "w") as f:
-        json.dump(told, f)
+    store.save(FLAP_FILE, told)
     return "first"
 
 

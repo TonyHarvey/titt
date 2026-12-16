@@ -118,6 +118,23 @@ def _confirm(n):
     return n.attrs.get("data-confirm", "")
 
 
+_COLOUR = re.compile(r"#[0-9A-Fa-f]{3,8}")
+
+
+def _style_of(n):
+    out = {}
+    for part in ((n.attrs.get("style") or "") if n is not None else "").split(";"):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            out[k.strip().lower()] = v.strip()
+    return out
+
+
+def _pct(v):
+    m = re.fullmatch(r"(-?[0-9.]+)%", (v or "").strip())
+    return float(m.group(1)) if m else None
+
+
 class Conv:
     def __init__(self, root=None):
         self.count = 0
@@ -152,15 +169,21 @@ class Conv:
         if n.tag in ("code", "kbd") or "mono" in c:
             style["code"] = True
         if n.tag == "a" and n.attrs.get("href"):
-            self._gap(out, " · " if out and out[-1].get("href") else " ")
+            self._gap(out, " · " if out and out[-1].get("href") and "badge" not in c and "badge" not in out[-1] else " ")
             style["href"] = n.attrs["href"]
             if "btn" in c:
                 style["button"] = True
+        if "sw" in c:       # a colour swatch (Disk space legend and folder list)
+            col = _style_of(n).get("background") or _style_of(n).get("background-color") or ""
+            if _COLOUR.fullmatch(col):
+                self._gap(out, "   ")
+                out.append({"text": "\u25a0 ", "color": col})
+            return out
         if "badge" in c:
             t = _clean(n.text())
             if t:
                 self._gap(out, " ")
-                out.append({"text": t, "badge": _tone(c) or "plain"})
+                out.append({"text": t, "badge": _tone(c) or "plain", **({"href": n.attrs["href"]} if n.tag == "a" and n.attrs.get("href") else {})})
             return out
         if "muted" in c or n.tag == "small":
             style["muted"] = True
@@ -224,7 +247,12 @@ class Conv:
         for k in n.kids:
             if self.is_block(k):
                 flush()
-                out.extend(self.block(k))
+                for x in self.block(k):
+                    # side-by-side meter rows (CPU, Memory, Disk) become one block of bars
+                    if x["t"] == "meters" and out and out[-1]["t"] == "meters":
+                        out[-1]["items"].extend(x["items"])
+                    else:
+                        out.append(x)
             else:
                 run.append(k)
         flush()
@@ -288,6 +316,12 @@ class Conv:
         if "empty" in c:
             txt = _clean(n.text())
             return [{"t": "p", "spans": [{"text": txt, "muted": True}]}] if txt else []
+        if "tm" in c:
+            return [self.treemap(n)]
+        if "track" in c:     # a usage bar (Disk space > Drives)
+            sp = next(n.find_all(lambda x: x.tag == "span"), None)
+            w = _pct(_style_of(sp).get("width")) if sp is not None else None
+            return [{"t": "bar", "pct": w or 0, "tone": _tone(sp.cls()) if sp is not None else "", "label": n.attrs.get("title", "")}]
         if t == "a" and n.attrs.get("href"):
             # a whole tile that is one link (Overview's customer tiles): a card whose "Open" line is the link
             href = n.attrs["href"]
@@ -307,6 +341,27 @@ class Conv:
                     kids.pop(0)
             # "href" makes the whole card open the link in app 1.2.2+; the Open line keeps it working in older apps
             return [{"t": "card", "title": title, "tone": _tone(c), "href": href, "blocks": kids}]
+        if "meter" in c:
+            lab = next(n.find_all(lambda x: "l" in x.cls()), None)
+            val = next(n.find_all(lambda x: "n" in x.cls()), None)
+            bar = next(n.find_all(lambda x: "track" in x.parent.cls() if isinstance(x.parent, Node) else False), None)
+            m = re.search(r"width:\s*([\d.]+)%", (bar.attrs.get("style") or "") if bar is not None else "")
+            vt = _clean(val.text()) if val is not None else ""
+            pct = float(re.sub(r"[^\d.]", "", vt) or 0) if re.search(r"\d", vt) else None
+            return [{"t": "meters", "items": [{"label": _clean(lab.text()) if lab is not None else "", "value": vt,
+                                               "pct": pct if pct is not None else (float(m.group(1)) if m else None),
+                                               "tone": _tone(bar.cls()) if bar is not None else ""}]}]
+        if "m" in c and t == "div":
+            # a machine card on Overview: its name is the card title and opens the machine, its status sits beside it
+            head = next((k for k in n.kids if isinstance(k, Node) and "t" in k.cls()), None)
+            name = next(head.find_all(lambda x: x.tag == "a" and x.attrs.get("href")), None) if head is not None else None
+            if name is not None:
+                st = next(head.find_all(lambda x: "badge" in x.cls()), None)
+                rest = Node("div")
+                rest.kids = [k for k in n.kids if k is not head]
+                return [{"t": "card", "title": _clean(name.text()), "href": name.attrs["href"], "tone": _tone(c),
+                         "badge": _clean(st.text()) if st is not None else "", "badgeTone": _tone(st.cls()) if st is not None else "",
+                         "compact": True, "blocks": self.blocks(rest)}]
         if "nrow" in c:
             lab = next(n.find_all(lambda x: "l" in x.cls()), None)
             val = next(n.find_all(lambda x: "v" in x.cls()), None)
@@ -317,6 +372,29 @@ class Conv:
         if "alert" in c or "mrow" in c:
             return [{"t": "row", "blocks": self.blocks(n)}]
         return self.blocks(n, muted="muted" in c)
+
+    def treemap(self, n):
+        """Disk space's treemap (absolutely placed boxes in percent) -> boxes the app draws the same way."""
+        items = []
+        for box in (k for k in n.kids if isinstance(k, Node) and k.tag in ("a", "i")):
+            st = _style_of(box)
+            x, y, w, h = (_pct(st.get(k)) for k in ("left", "top", "width", "height"))
+            if None in (x, y, w, h):
+                continue
+            lab = next(box.find_all(lambda z: "tl" in z.cls()), None)
+            small = next(lab.find_all(lambda z: z.tag == "small"), None) if lab is not None else None
+            kids = []
+            for i in (k for k in box.kids if isinstance(k, Node) and k.tag == "i"):
+                s2 = _style_of(i)
+                v = [_pct(s2.get(k)) for k in ("left", "top", "width", "height")]
+                if None not in v:
+                    kids.append({"x": v[0], "y": v[1], "w": v[2], "h": v[3], "color": s2.get("background-color", "")})
+            items.append({"x": x, "y": y, "w": w, "h": h, "color": st.get("background-color", ""),
+                          "label": _clean(lab.text()[: len(lab.text()) - len(small.text())]) if lab is not None and small is not None
+                          else (_clean(lab.text()) if lab is not None else ""),
+                          "size": _clean(small.text()) if small is not None else "", "tip": box.attrs.get("title", ""),
+                          "href": box.attrs.get("href") if box.tag == "a" else None, "kids": kids[:60]})
+        return {"t": "treemap", "aspect": 0.44, "items": items[:200]}
 
     def table(self, n):
         head, rows = [], []
@@ -500,8 +578,12 @@ def page(W, token, path, hops=3):
     ctype = hdrs.get("content-type", "")
     if "text/html" not in ctype:
         return {"path": path, "file": True}
-    title, blocks = to_blocks(data.decode("utf-8", "replace"))
-    return {"path": path, "title": title, "blocks": blocks, "status": status}
+    html = data.decode("utf-8", "replace")
+    title, blocks = to_blocks(html)
+    out = {"path": path, "title": title, "blocks": blocks, "status": status}
+    if "/disk-scan-status" in html:      # a disk scan is running: the web page polls; the app reloads (app 1.4.0)
+        out["refresh"] = 8
+    return out
 
 
 def form(W, token, action, fields):

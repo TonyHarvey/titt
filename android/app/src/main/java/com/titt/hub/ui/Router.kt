@@ -21,6 +21,7 @@ class Router(
     val openTab: (String) -> Unit,
     val download: (String) -> Unit,
     val external: (String) -> Unit,
+    val openPerf: ((String, String) -> Unit)? = null,
 ) {
     fun go(href: String) {
         val h = href.substringBefore("#")
@@ -31,6 +32,10 @@ class Router(
         val q = queryOf(h)
         when {
             path == "/today" -> openTab("today")
+            // Grafana (hub 2.62.0) is a web app of its own: open it in the browser, where the hub signs you in
+            path.startsWith("/grafana") -> external(com.titt.hub.data.Store.hubUrl + h)
+            path == "/machine" && q["tab"] == "perf" && q["rec"] == null && q["m"]?.contains("|") == true && openPerf != null ->
+                q["m"]!!.let { openPerf.invoke(it.substringBefore("|"), it.substringAfter("|")) }
             path == "/machine" && q["m"]?.contains("|") == true && (q["tab"] ?: "health") == "health" && q["live"] == null && q["w"] == null && q["full"] == null ->
                 q["m"]!!.let { openMachine(it.substringBefore("|"), it.substringAfter("|")) }
             FILES.any { h.startsWith(it) } -> download(h)

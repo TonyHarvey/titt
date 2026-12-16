@@ -58,10 +58,16 @@ fun PageScreen(startPath: String, onBack: (() -> Unit)?, fallbackTitle: String =
         } catch (e: HubError) { err = e.message }
         loading = false
     }
+    // A page with something running (a disk scan) asks to be reloaded until it's done, like the web page does.
+    val again = (page?.get("refresh") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+    LaunchedEffect(page, again) {
+        if (again > 0) { kotlinx.coroutines.delay(again * 1000); if (!busy) tick++ }
+    }
     // Tabs and links to another tab of the same page swap in place; anything else opens a new screen.
     val local = Router(
         openPage = { h -> if (h.substringBefore("?") == path.substringBefore("?")) { msg = null; path = h } else router.openPage(h) },
-        openMachine = router.openMachine, openTab = router.openTab, download = router.download, external = router.external)
+        openMachine = router.openMachine, openTab = router.openTab, download = router.download, external = router.external,
+        openPerf = router.openPerf)
     val submit: Submit = { action, method, fields ->
         busy = true; msg = null
         scope.launch {

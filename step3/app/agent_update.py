@@ -14,6 +14,7 @@ and runs that Install-Monitoring.ps1 with the Prometheus address it already allo
 are left exactly as they are (no -EnableRemoteUpdates), so the hub keeps its way in.
 """
 import re
+import store
 
 import actions as A
 from common import agent_version_q, prom
@@ -133,8 +134,7 @@ def outdated(customer):
 def update_all(user, customer=None):
     """Start the agent update on every online machine that's behind: one customer's, or every customer's."""
     import json
-    with open(A.CONF_FILE) as f:
-        customers = [c for c in json.load(f) if not customer or c == customer]
+    customers = [c for c in store.read(A.CONF_FILE) if not customer or c == customer]
     results = []
     for c in customers:
         try:

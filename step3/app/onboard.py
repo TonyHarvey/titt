@@ -20,6 +20,8 @@
 """
 import ipaddress
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -49,18 +51,19 @@ log = logging.getLogger("onboard")
 # ------------------------------------------------------------------ shared helpers
 def _read(path, default=None):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return {} if default is None else default
 
 
 def _write(path, data, mode=0o600):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w") as f:
-        json.dump(data, f, indent=1)
-    os.chmod(path + ".tmp", mode)
-    os.replace(path + ".tmp", path)
+    store.save(path, data, mode=mode, indent=1)
+
+
+def _write_remote(remote):
+    """Save remote.json all-or-nothing, keeping its permissions and owner (new file: 0640 root:alert-assistant)."""
+    safefile.write_json(REMOTE, remote, mode=None if os.path.exists(REMOTE) else 0o640, keep_owner=True,
+                        owner=("root", "alert-assistant"), indent=2)
 
 
 def status_path(cust):
@@ -245,13 +248,7 @@ def _root_account_remove(d):
     if not entry["machines"]:
         entry.pop("machines")
     shutil.copy2(REMOTE, REMOTE + ".bak")
-    tmp = REMOTE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(remote, f, indent=2)
-    st = os.stat(REMOTE)
-    os.chmod(tmp, st.st_mode & 0o777)
-    os.chown(tmp, st.st_uid, st.st_gid)
-    os.replace(tmp, REMOTE)
+    _write_remote(remote)
     for v in gone:     # only the hub's own password files for this machine
         pf = v.get("password_file", "")
         if pf == os.path.join(ETC, f"{name}-{machine.lower()}-winrm.pass"):
@@ -305,20 +302,7 @@ def root_account():
     if nets:
         entry["subnet_prefix"] = sorted(set(entry.get("subnet_prefix", [])) | {prefix_of(n) for n in nets})
     remote[name] = entry
-    tmp = REMOTE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(remote, f, indent=2)
-    if os.path.exists(REMOTE):
-        st = os.stat(REMOTE)
-        os.chmod(tmp, st.st_mode & 0o777)
-        os.chown(tmp, st.st_uid, st.st_gid)
-    else:
-        os.chmod(tmp, 0o640)
-        try:
-            shutil.chown(tmp, "root", "alert-assistant")
-        except (LookupError, OSError):
-            pass
-    os.replace(tmp, REMOTE)
+    _write_remote(remote)
 
 
 def _hub_lan():
@@ -551,14 +535,7 @@ def root_main():
         if req.get("site_ip"):
             entry["agent_args"] = f"-PrometheusIP {req['site_ip'].split('/')[0]} -EnableRemoteUpdates"
         remote[name] = entry
-        tmp = REMOTE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(remote, f, indent=2)
-        os.chmod(tmp, os.stat(REMOTE).st_mode & 0o777 if os.path.exists(REMOTE) else 0o640)
-        if os.path.exists(REMOTE):
-            s = os.stat(REMOTE)
-            os.chown(tmp, s.st_uid, s.st_gid)
-        os.replace(tmp, REMOTE)
+        _write_remote(remote)
         steps.append("added to remote.json")
         # 4. the site installer
         hub_addr = "10.99.0.1" if req.get("mode") == "vpn" else req.get("hub_lan", "")
@@ -673,6 +650,15 @@ NFT
   systemctl enable --now wg-quick@wg0 >/dev/null 2>&1 || { journalctl -u wg-quick@wg0 -n 20 --no-pager; die "VPN didn't start"; }
   ok=0; for i in $(seq 1 15); do ping -c1 -W2 10.99.0.1 >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
   [ $ok = 1 ] && say "VPN up: the hub answers" || say "The hub doesn't answer over the VPN yet. Check that the hub's router forwards UDP ${ENDPOINT##*:} to the hub."
+  # hub 2.58.0: job channel relay, so this site's PCs can fetch their jobs from the hub (https://<this box>:8444)
+  PROXYD=$(ls /usr/lib/systemd/systemd-socket-proxyd /lib/systemd/systemd-socket-proxyd 2>/dev/null | head -1 || true)
+  if [ -n "$PROXYD" ]; then
+    printf '[Unit]\nDescription=TITT job channel relay\n[Socket]\nListenStream=8444\n[Install]\nWantedBy=sockets.target\n' \
+      > /etc/systemd/system/titt-agent-relay.socket
+    printf '[Unit]\nDescription=TITT job channel relay to the hub\nRequires=titt-agent-relay.socket\nAfter=titt-agent-relay.socket\n[Service]\nExecStart=%s --connections-max=256 10.99.0.1:8443\nDynamicUser=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\nNoNewPrivileges=yes\n' \
+      "$PROXYD" > /etc/systemd/system/titt-agent-relay.service
+    systemctl daemon-reload; systemctl enable --now titt-agent-relay.socket >/dev/null 2>&1 && say "Job channel relay on port 8444"
+  fi
 fi
 
 say "Configuring Prometheus"
@@ -943,13 +929,7 @@ def root_remote():
         return
     shutil.copy2(REMOTE, REMOTE + ".bak")
     remote[name].update(fields)
-    tmp = REMOTE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(remote, f, indent=2)
-    s = os.stat(REMOTE)
-    os.chmod(tmp, s.st_mode & 0o777)
-    os.chown(tmp, s.st_uid, s.st_gid)
-    os.replace(tmp, REMOTE)
+    _write_remote(remote)
 
 
 # ------------------------------------------------------------------ pages

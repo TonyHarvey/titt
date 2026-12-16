@@ -4,13 +4,15 @@ or "Back up now" on Settings > Hub, which drops a trigger file watched by hub-ba
 What's saved: /etc/alert-assistant (config, secrets), /var/lib/alert-assistant (state: RustDesk/WireGuard settings,
 fix history, AD clean-up key backups...), Prometheus and Alertmanager config (not the metric data), WireGuard
 config. Into /var/backups/monitoring-hub/hub-YYYYmmdd-HHMM.tar.gz (root only, 600), newest 14 kept.
-Optional BACKUP_COPY_DIR (e.g. a mounted NAS share) gets a copy too, newest 30 kept.
+Optional BACKUP_COPY_DIR (e.g. a mounted NAS share) gets a copy too, newest 30 kept. From hub 2.57.0 a copy can also go
+to another machine over SSH (offsite.py, set up on Settings > Hub upkeep > Off-hub safety).
 
 Also, optionally, checks that Proxmox itself backed up the hub and the customer containers (vzdump):
 /etc/alert-assistant/proxmox-backups.json, see INSTALL-GUIDE Part R.
 """
 import glob
 import json
+import safefile
 import logging
 import os
 import shutil
@@ -39,6 +41,8 @@ def _filter(ti):
     p = "/" + ti.name
     if any(x in p for x in SKIP_PARTS) or p.startswith("/var/lib/prometheus") or "/data/" in p:
         return None
+    if os.path.basename(p) in ("hub.db", "hub.db-journal"):     # added as a consistent snapshot instead (hub 2.57.0)
+        return None
     return ti
 
 
@@ -51,11 +55,7 @@ def status():
 
 
 def _save_status(st):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(STATUS + ".tmp", "w") as f:
-        json.dump(st, f, indent=1)
-    os.chmod(STATUS + ".tmp", 0o644)
-    os.replace(STATUS + ".tmp", STATUS)
+    safefile.write_json(STATUS, st, mode=0o644, indent=1)
 
 
 def _prune(folder, keep):
@@ -75,6 +75,24 @@ def make_backup():
             for src in SOURCES:
                 if os.path.exists(src):
                     t.add(src, arcname=src.lstrip("/"), filter=_filter)
+            import store       # hub 2.57.0: the settings database, copied while nothing writes it
+            snap = os.path.join(DEST, ".hub.db.snapshot")
+            try:
+                if store.snapshot(snap):
+                    ti = t.gettarinfo(snap, arcname=os.path.join(STATE_DIR, store.DB_NAME).lstrip("/"))
+                    st = os.stat(store.db_path())
+                    ti.uid, ti.gid, ti.mode = st.st_uid, st.st_gid, 0o600
+                    try:
+                        import grp
+                        import pwd
+                        ti.uname, ti.gname = pwd.getpwuid(st.st_uid).pw_name, grp.getgrgid(st.st_gid).gr_name
+                    except (KeyError, ImportError):
+                        ti.uname = ti.gname = ""
+                    with open(snap, "rb") as f:
+                        t.addfile(ti, f)
+            finally:
+                if os.path.exists(snap):
+                    os.remove(snap)
             for pat in UNITS:
                 for u in sorted(glob.glob(f"/etc/systemd/system/{pat}.service") + glob.glob(f"/etc/systemd/system/{pat}.timer")
                                 + glob.glob(f"/etc/systemd/system/{pat}.path")):
@@ -94,6 +112,13 @@ def make_backup():
             res["copy"] = os.path.join(COPY, name)
         except OSError as e:
             res.update(ok=False, error=f"Saved on the hub, but the copy to {COPY} failed: {e}")
+    try:       # hub 2.57.0: copy to another machine over SSH (Settings > Hub upkeep > Off-hub safety)
+        import offsite
+        if offsite.copy_target():
+            res["offsite"] = offsite.send(path)
+    except Exception as e:
+        res.update(ok=False, offsite_error=str(e)[:300],
+                   error=f"Saved on the hub, but the copy to another machine failed: {str(e)[:300]}")
     return res
 
 

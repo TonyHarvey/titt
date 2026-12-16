@@ -1,0 +1,10 @@
+[Unit]
+Description=Loki: the hub's log store (only on 127.0.0.1; turned on from Settings > Hub upkeep > Logs and dashboards)
+After=network-online.target
+[Service]
+User=prometheus
+ExecStart=/usr/bin/loki -config.file=/etc/hub-logs/loki.yaml
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

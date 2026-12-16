@@ -1,6 +1,8 @@
 """Shared helpers for the cloud checks (Microsoft 365, Sophos Central, new devices): per-customer secret
 settings files and "tell me once" notifications. Hub 2.15.0."""
 import json
+import safefile
+import store
 import logging
 import os
 import time
@@ -13,23 +15,13 @@ log = logging.getLogger("cloudwatch")
 
 def load(name, default=None):
     try:
-        with open(os.path.join(STATE_DIR, name)) as f:
-            return json.load(f)
+        return store.read(os.path.join(STATE_DIR, name))
     except (OSError, ValueError):
         return {} if default is None else default
 
 
 def save(name, data, secret=False):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    p = os.path.join(STATE_DIR, name)
-    old = os.umask(0o077 if secret else 0o022)
-    try:
-        with open(p + ".tmp", "w") as f:
-            json.dump(data, f, indent=1, default=str)
-        os.chmod(p + ".tmp", 0o600 if secret else 0o644)
-        os.replace(p + ".tmp", p)
-    finally:
-        os.umask(old)
+    store.save(os.path.join(STATE_DIR, name), data, mode=0o600 if secret else 0o644, indent=1, default=str)
 
 
 def notify_new(source, cust, findings, state_name):

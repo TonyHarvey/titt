@@ -9,6 +9,8 @@ Findings are saved for the weekly report and emailed when something is relevant.
 """
 import argparse
 import json
+import safefile
+import store
 import logging
 import os
 import time
@@ -69,18 +71,13 @@ Be precise; never claim a KB is installed unless it is in the data."""
 
 def _load(path, default):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return default
 
 
 def _save(path, data):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    store.save(path, data, indent=1)
 
 
 # ------------------------------------------------------------------ sources

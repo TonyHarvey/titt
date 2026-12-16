@@ -105,7 +105,7 @@ fun MachineScreen(customer: String, machine: String, onBack: () -> Unit) {
                                 Row { Text(d.str("volume"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                                     Muted("${used.toInt()}% used" + (d.num("free_gb")?.let { ", ${it.toInt()} GB free" } ?: "")) }
                                 LinearProgressIndicator(progress = { (used / 100).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(),
-                                    color = when (tone(used, 90.0, 97.0)) { Tone.Bad -> Titt.Bad; Tone.Warn -> Titt.Warn; else -> Titt.Teal })
+                                    color = when (val t = tone(used, 90.0, 97.0)) { Tone.Bad, Tone.Warn -> toneColors(t).first; else -> Titt.Teal })
                             }
                         }
                     }
@@ -154,9 +154,16 @@ fun MachineScreen(customer: String, machine: String, onBack: () -> Unit) {
                     val mq = android.net.Uri.encode("$customer|$machine")
                     TittCard(title = "More on this machine") {
                         NavRow("Full health", "Crashes and blue screens, what changed, boot time, wear, drift, programs") { router.go("/machine?m=$mq&tab=health&full=1") }
+                        NavRow("Performance", "CPU, memory, disk and network graphs, live view, busiest programs") { router.go("/machine?m=$mq&tab=perf") }
                         NavRow("Every fix", "All of the Fix it tab: services, programs, firewall, BitLocker, drivers") { router.go("/machine?m=$mq&tab=fix") }
+                        NavRow("Disk space", "What's filling each drive, and what you can clear") { router.go("/machine?m=$mq&tab=space") }
+                        NavRow("Logs", "Its event log warnings and errors, searchable") { router.go("/machine?m=$mq&tab=logs") }
                         NavRow("Users & access", "Local admins, accounts, remote access") { router.go("/machine?m=$mq&tab=access") }
                         NavRow("Activity", "Everything done to this machine") { router.go("/machine?m=$mq&tab=activity") }
+                        val offSet = g.str("off_on_purpose") == "true"
+                        NavRow("Switched off on purpose", if (offSet) "On: being off doesn't alert. Tap to change or switch it off"
+                            else "Off. Mark it if this machine is turned off regularly, so being off doesn't alert") {
+                            router.go("/machine?m=$mq&tab=fix&only=off") }
                     }
                 }
                 item { ActivityCard(l.data!!.obj("a")) }

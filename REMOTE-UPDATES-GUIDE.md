@@ -117,7 +117,7 @@ nano /etc/alert-assistant/remote.json        # check names; anything in "exclude
 read -s -p "SvcAccount password: " P && echo "$P" > /etc/alert-assistant/bwl-winrm.pass && unset P; echo
 chown root:alert-assistant /etc/alert-assistant/remote.json /etc/alert-assistant/bwl-winrm.pass
 chmod 640 /etc/alert-assistant/remote.json /etc/alert-assistant/bwl-winrm.pass
-systemctl restart investigate-web
+systemctl restart monitoring-hub
 ```
 
 ## 5. Try it safely
@@ -135,7 +135,7 @@ systemctl restart investigate-web
 * "No 192.168.60.x address known": the machine's exporter isn't reporting its IP; check it's up.
 * Timeouts: step 3 (tunnel/route) or the Windows firewall rule from step 2.
 * "Access is denied": the account isn't in the machine's local Administrators yet (step 1, gpupdate).
-* Hub log: `journalctl -u investigate-web -n 50 --no-pager`; machine side: `C:\ProgramData\monitoring\jobs\`.
+* Hub log: `journalctl -u monitoring-hub -n 50 --no-pager`; machine side: `C:\ProgramData\monitoring\jobs\`.
 
 ## 6. Including the domain controllers (added 11 Dec 2026)
 

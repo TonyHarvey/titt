@@ -14,7 +14,8 @@ import requests
 # put times from time.localtime()/datetime.now() an hour out from the rest of the pages in summer, and ran patch
 # nights and reports an hour late. Set HUB_TZ in config.env for a hub somewhere else.
 os.environ["TZ"] = os.environ.get("HUB_TZ") or "Europe/London"
-time.tzset()
+if hasattr(time, "tzset"):  # not on Windows (only the CI test runs the hub there)
+    time.tzset()
 
 log = logging.getLogger("ai")
 

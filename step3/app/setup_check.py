@@ -57,6 +57,25 @@ def items(web):
                  "No good backup yet. It runs every night; Settings > Hub upkeep shows it."), "/settings?tab=hub")
     except Exception:
         pass
+    try:   # hub 2.57.0: Settings > Hub upkeep > Off-hub safety
+        import offsite
+        import selfcheck
+        hb = selfcheck.heartbeat()
+        if offsite.heartbeat_url():
+            ok = hb.get("ok") and time.time() - hb.get("at", 0) < 30 * 60
+            add(hub, "heartbeat", "Outside watch", "done" if ok else "todo",
+                "healthchecks.io hears from the hub every 5 minutes and emails you if it goes quiet." if ok else
+                "Set up, but the last ping didn't get through: " + (hb.get("error") or "none sent yet") + ".", "/settings?tab=hub#offsite")
+        else:
+            add(hub, "heartbeat", "Outside watch", "todo", "If the hub's Proxmox host dies, nothing tells you. A free healthchecks.io "
+                "check fixes that.", "/settings?tab=hub#offsite")
+        lo = (hub_backup.status().get("last_ok") or {})
+        copied = lo.get("offsite") or lo.get("copy")
+        add(hub, "offsite", "Backup copy off the hub", "done" if copied else "todo",
+            f"Last night's backup is also on {copied.split(':')[0] if lo.get('offsite') else copied}." if copied else
+            "The backups are only on the hub's own disk. Send a copy to another machine over SSH.", "/settings?tab=hub#offsite")
+    except Exception:
+        pass
     try:
         import github_update as G
         add(hub, "github", "Updates from GitHub", "done" if G.configured() else "todo",

@@ -15,6 +15,8 @@ for that one repository with "Contents: Read-only". It's stored in /var/lib/aler
 (mode 600, readable only by the hub's own account; included in the nightly hub backup) and never shown, logged or emailed.
 """
 import json
+import safefile
+import store
 import os
 import re
 import time
@@ -43,8 +45,7 @@ def _vt(v):
 
 def conf():
     try:
-        with open(CONF) as f:
-            c = json.load(f)
+        c = store.read(CONF)
     except (OSError, ValueError):
         c = {}
     c.setdefault("repo", os.environ.get("GITHUB_REPO", DEFAULT_REPO))
@@ -66,15 +67,8 @@ def save_conf(repo, token):
         if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
             raise UpdateError("That doesn't look like a GitHub token.")
         c["token"] = token
-    tmp = CONF + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(c, f)
-    os.replace(tmp, CONF)
-    try:
-        os.remove(CACHE)
-    except OSError:
-        pass
+    store.save(CONF, c, mode=0o600)
+    store.delete(CACHE)
 
 
 def _get(url, accept="application/vnd.github+json", timeout=30):
@@ -102,8 +96,7 @@ def check(force=False):
     Cached for an hour unless force."""
     if not force:
         try:
-            with open(CACHE) as f:
-                c = json.load(f)
+            c = store.read(CACHE)
             if c.get("error") and time.time() - c.get("failed", 0) < 600:
                 raise UpdateError(c["error"])      # don't make every page load wait on an unreachable GitHub
             if not c.get("error") and time.time() - c.get("checked", 0) < 3600:
@@ -116,10 +109,7 @@ def check(force=False):
     except UpdateError as e:
         old = cached()
         old.update(error=str(e), failed=time.time())
-        os.makedirs(STATE_DIR, exist_ok=True)
-        with open(CACHE + ".tmp", "w") as f:
-            json.dump(old, f)
-        os.replace(CACHE + ".tmp", CACHE)
+        store.save(CACHE, old)
         raise
     ver = d.get("tag_name", "").lstrip("v")
     hub = next((a for a in d.get("assets", []) if re.fullmatch(r"hub-\d+\.\d+\.\d+\.tar\.gz", a.get("name", ""))), None)
@@ -129,17 +119,13 @@ def check(force=False):
             "hub_asset": {"id": hub["id"], "name": hub["name"], "size": hub.get("size", 0)} if hub else None,
             "agent_asset": {"id": agent["id"], "name": agent["name"], "size": agent.get("size", 0)} if agent else None,
             "checked": time.time()}
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(CACHE + ".tmp", "w") as f:
-        json.dump(info, f)
-    os.replace(CACHE + ".tmp", CACHE)
+    store.save(CACHE, info)
     return info
 
 
 def cached():
     try:
-        with open(CACHE) as f:
-            return json.load(f)
+        return store.read(CACHE)
     except (OSError, ValueError):
         return {}
 

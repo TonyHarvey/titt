@@ -9,6 +9,8 @@
 Read-only: it only reads Prometheus, Alertmanager and the hub's own log files.
 """
 import json
+import safefile
+import store
 import logging
 import os
 import time
@@ -73,18 +75,7 @@ def _alert_history(start, end):
 
 
 def _read_jsonl(path):
-    out = []
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                out.append(e)
-    except OSError:
-        return []
-    return out
+    return store.read_log(path)
 
 
 def _audit_since(since):

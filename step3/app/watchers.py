@@ -97,6 +97,13 @@ def main(force=False):
             log.info("zammad: %s", r)
     except Exception:
         log.exception("zammad tick failed")
+    # hub 2.62.0: did the fixes of the last hour or so stop the errors in the machine's log?
+    try:
+        import log_insight
+        for line in log_insight.verify_fixes():
+            log.info("fix check %s", line)
+    except Exception:
+        log.exception("fix checks failed")
     # hub 2.46.0: updates inside Proxmox containers, every 6 hours (last: a check can take a few minutes)
     try:
         import pve_updates

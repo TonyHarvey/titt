@@ -20,6 +20,8 @@ once after the hub is updated to a new version.
 import glob
 import importlib
 import json
+import safefile
+import store
 import logging
 import os
 import socket
@@ -86,8 +88,7 @@ class _Capture(logging.Handler):
 
 def last():
     try:
-        with open(RESULT) as f:
-            return json.load(f)
+        return store.read(RESULT)
     except (OSError, ValueError):
         return None
 
@@ -145,10 +146,7 @@ def run(web, user="hub", machines=False):
            "machines": bool(machines), "checks": checks,
            "passed": sum(c["status"] == "ok" for c in checks), "warned": sum(c["status"] == "warn" for c in checks),
            "failed": sum(c["status"] == "fail" for c in checks), "skipped": sum(c["status"] == "skip" for c in checks)}
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(RESULT + ".tmp", "w") as f:
-        json.dump(res, f, indent=1)
-    os.replace(RESULT + ".tmp", RESULT)
+    store.save(RESULT, res, indent=1)
     try:
         import actions as A
         bad = [c for c in checks if c["status"] in ("fail", "warn")]
@@ -401,36 +399,29 @@ def _sample_machines():
 
 
 def _state_files(add):
+    """hub 2.57.0: settings and logs are in hub.db; only the root jobs' status files are still plain files."""
+    try:
+        ok, detail = store.check()
+        add("Hub database", "ok" if ok else "fail", detail)
+    except Exception as e:
+        add("Hub database", "fail", f"{type(e).__name__}: {e}")
     bad, n = [], 0
-    for p in sorted(glob.glob(os.path.join(STATE_DIR, "*.json"))):
+    for name in sorted(store.FILE_ONLY):
+        p = os.path.join(STATE_DIR, name)
+        if not os.path.exists(p):
+            continue
         n += 1
         try:
             with open(p) as f:
                 json.load(f)
         except PermissionError:
-            pass                      # root-only files (e.g. WireGuard keys) are read by root jobs, not the web page
+            pass
         except (OSError, ValueError) as e:
-            bad.append(f"{os.path.basename(p)}: {e}")
-    for p in sorted(glob.glob(os.path.join(STATE_DIR, "*.jsonl"))):
-        n += 1
-        try:
-            with open(p) as f:
-                lines = f.readlines()[-200:]
-            broken = 0
-            for line in lines:
-                try:
-                    json.loads(line)
-                except ValueError:
-                    broken += 1
-            if broken:
-                bad.append(f"{os.path.basename(p)}: {broken} unreadable line(s) near the end")
-        except OSError as e:
-            bad.append(f"{os.path.basename(p)}: {e}")
-    add("Hub settings files", "fail" if bad else "ok", "; ".join(bad) or f"all {n} files in {STATE_DIR} can be read")
+            bad.append(f"{name}: {e}")
+    add("Hub status files", "fail" if bad else "ok", "; ".join(bad) or f"the {n} status file(s) the root jobs write can be read")
     try:
         import actions as A
-        with open(A.CONF_FILE) as f:
-            conf = json.load(f)
+        conf = store.read(A.CONF_FILE)
         add("Customer admin accounts", "ok", f"{len(conf)} customer(s) in {A.CONF_FILE}")
         missing = []
         for c, v in conf.items():
@@ -447,8 +438,7 @@ def _state_files(add):
 
 def _jobs(add):
     try:
-        with open(os.path.join(STATE_DIR, "scheduler.json")) as f:
-            st = json.load(f).get("jobs", {})
+        st = store.read(os.path.join(STATE_DIR, "scheduler.json")).get("jobs", {})
     except (OSError, ValueError):
         add("Job scheduler", "warn", "no scheduler.json: jobs run as separate systemd timers on this hub")
         return
@@ -541,8 +531,7 @@ def _customers(add):
         by.setdefault(l.get("customer", ""), []).append((l, v))
     try:
         import actions as A
-        with open(A.CONF_FILE) as f:
-            conf = json.load(f)
+        conf = store.read(A.CONF_FILE)
     except Exception:
         A, conf = None, {}
     agents = {}

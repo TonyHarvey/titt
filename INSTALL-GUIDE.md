@@ -2,6 +2,9 @@
 
 ## Start here
 
+**Want the short version with pictures?** See [docs/guides/INSTALL.md](docs/guides/INSTALL.md) (set-up in 9 steps) and
+[docs/guides/USER-GUIDE.md](docs/guides/USER-GUIDE.md) (day-to-day use). This file is the full technical guide.
+
 The parts below were written as the hub grew, so they read like a diary. To set up a hub from scratch you only need these,
 in this order. After that, **Settings > Hub health > Set-up checklist** in the hub shows what's done and what's left,
 worked out from what the hub can see, with a link to each step:
@@ -48,17 +51,16 @@ Alertmanager is already set up, so **don't** copy that file again.
 **A3. Start everything:**
 ```bash
 systemctl daemon-reload
-systemctl enable --now alert-assistant investigate-web weekly-report.timer vuln-watch.timer
-systemctl restart alert-assistant investigate-web
+systemctl enable --now monitoring-hub selfcheck.timer
 ```
 
 **A4. Check:**
 ```bash
-systemctl is-active prometheus alertmanager alert-assistant investigate-web
-systemctl list-timers weekly-report.timer vuln-watch.timer --no-pager
+systemctl is-active prometheus alertmanager monitoring-hub
+systemctl list-timers selfcheck.timer hub-backup.timer --no-pager
 ls /etc/prometheus/rules/
 ```
-Expected: four `active` lines, both timers listed, and the rules folder shows
+Expected: three `active` lines, both timers listed, and the rules folder shows
 `customer_rules.yml  hub_rules.yml  security_hygiene_rules.yml`.
 
 **A5. First vulnerability check** (sends one catch-up `[SECURITY]` email if anything applies):
@@ -212,11 +214,11 @@ REPORT_PROVIDER_NAME=Your business name
 CUSTOMER_NAMES=bwl=Brightwell Ltd
 HEARTBEAT_URL=
 ```
-`HEARTBEAT_URL` is optional but recommended. Make a free check at https://healthchecks.io
+`HEARTBEAT_URL` is optional but recommended (from hub 2.57.0 you can paste it on Settings > Hub upkeep > Off-hub safety instead). Make a free check at https://healthchecks.io
 (period 5 minutes, grace 10 minutes) and paste its ping URL. If the whole hub goes down, the
 hub can't email you, but healthchecks.io will. Then:
 ```bash
-systemctl restart alert-assistant investigate-web && systemctl start selfcheck.service
+systemctl restart monitoring-hub && systemctl start selfcheck.service
 cd /opt/alert-assistant/app && /opt/alert-assistant/venv/bin/python selfcheck.py --print
 ```
 Every line should say OK.
@@ -277,7 +279,7 @@ and information). Until then you'll get one "can't see backup results" notice pe
 1. **Agent:** copy the files from the new `step4-agent-windows.zip` over the share's `agent` folder. Each machine reports
    its RustDesk ID after its next restart or at 03:00.
 2. **Hub:** copy `step3-alert-assistant.tar.gz` to `/root`, then
-   `cd /root && tar xzf step3-alert-assistant.tar.gz && cp step3/app/*.py /opt/alert-assistant/app/ && systemctl restart investigate-web alert-assistant`
+   `cd /root && tar xzf step3-alert-assistant.tar.gz && cp step3/app/*.py /opt/alert-assistant/app/ && systemctl restart monitoring-hub`
 3. Machine cards on the Overview get a **Remote** link. It opens RustDesk on the PC you're using and connects to that
    machine's ID. Your RustDesk client must be installed and pointed at your RustDesk server. You still type the
    password: it's never stored on the hub.
@@ -292,7 +294,7 @@ and information). Until then you'll get one "can't see backup results" notice pe
    "agent_args": "-PrometheusIP 192.168.60.21 -EnableRemoteUpdates"
    ```
    Check the file with `python3 -m json.tool /etc/alert-assistant/remote.json`, then run
-   `systemctl restart investigate-web alert-assistant`.
+   `systemctl restart monitoring-hub`.
 3. From now on, after you copy new agent files onto the share, use **Update agents on all online machines now** on the
    Customer > Agents tab. You can also use **Update the monitoring agent now** on a machine's Fix it tab.
    Each machine runs the installer from the share as SYSTEM, just like at startup. The badges clear within a few
@@ -300,7 +302,7 @@ and information). Until then you'll get one "can't see backup results" notice pe
 
 ## If something fails
 Paste the last lines of the relevant log into the chat:
-* Hub: `journalctl -u alert-assistant -n 30 --no-pager` (or `investigate-web`, `vuln-watch`, `patch-night`, `monthly-report`, `selfcheck`, `prometheus`)
+* Hub: `journalctl -u monitoring-hub -n 30 --no-pager` (or `selfcheck`, `hub-backup`, `prometheus`); a scheduled job's last run is in `/var/lib/alert-assistant/scheduler-logs/<job>.log`
 * Windows: `C:\ProgramData\monitoring\install.log`
 
 ## Part J: Add the Riverside office (hub 2.5.0)
@@ -543,8 +545,11 @@ From now on, upgrades are done on **Settings > Hub upkeep > Upgrade the hub**: p
 
 **1. Backups (automatic).** Every night at 02:30 the hub saves its settings, secrets and history to
 `/var/backups/monitoring-hub/` (14 kept). Press **Back up now** on Settings > Hub upkeep to test it.
-* *Copy off the hub (recommended):* mount a NAS share on the hub (e.g. in /etc/fstab) and set
-  `BACKUP_COPY_DIR=/mnt/nas/monitoring-hub` in /etc/alert-assistant/config.env, then `systemctl restart investigate-web`.
+* *Copy off the hub (recommended):* from hub 2.57.0, use **Settings > Hub upkeep > Off-hub safety > Backup copy on another
+  machine**: give a second Proxmox host, a NAS with SSH or any Linux box, paste the lines it shows into that machine's
+  shell, then press **Back up now**. The hub's key there can only drop backups into that one folder (newest 30 kept).
+  The older way still works: mount a NAS share on the hub and set `BACKUP_COPY_DIR=/mnt/nas/monitoring-hub` in
+  /etc/alert-assistant/config.env (an unprivileged Proxmox container can't mount shares, so the SSH copy is easier).
 * *Proxmox backups:* in each Proxmox web UI, Datacenter > Backup > Add: nightly, mode **Snapshot**, include the hub
   container (and, on the BWL Proxmox 192.168.60.20, the Prometheus container), keep 7. To let the hub check they ran:
   Datacenter > Permissions > API Tokens > Add (user root@pam, ID `hubcheck`, leave Privilege Separation ticked; copy the
@@ -564,7 +569,7 @@ is needed since hub 2.49.0. Values saved there win over config.env; **Go back to
 **3. HTTPS.** The upgrade made a certificate; the hub now also answers on **https://10.0.80.115:8443**. To stop the
 browser warning: Settings > Hub upkeep > download hub.crt, double-click > Install Certificate > Local Machine >
 Place in "Trusted Root Certification Authorities". Then switch everything to https, in one line:
-`sed -i 's#^HUB_URL=.*#HUB_URL=https://10.0.80.115:8443#' /etc/alert-assistant/config.env && echo HUB_HTTP_REDIRECT=1 >> /etc/alert-assistant/config.env && systemctl restart alert-assistant investigate-web`
+`sed -i 's#^HUB_URL=.*#HUB_URL=https://10.0.80.115:8443#' /etc/alert-assistant/config.env && echo HUB_HTTP_REDIRECT=1 >> /etc/alert-assistant/config.env && systemctl restart monitoring-hub`
 
 ## Part S: Microsoft 365, Sophos Central, new devices and the UPS (hub 2.15.0)
 Upgrade: Settings > Hub upkeep > Upgrade the hub > pick hub-2.15.0.tar.gz. Everything below shows on
@@ -1119,6 +1124,19 @@ that key may run only `/usr/local/sbin/titt-ct-updates` (a "forced command" in r
    time, with a snapshot `titt_before_update_<date>` first where the storage allows (local-lvm and ZFS do; a plain
    directory, or a container with bind mounts, doesn't, and the update goes ahead without one). To undo: Proxmox >
    the container > Snapshots > Rollback. Logs: `/var/log/titt-ct-updates/<id>.log` on the host.
+5. **Queue** (hub 2.60.2): while one install runs, the other containers' buttons say **Queue** (and the footer has
+   **Queue the rest**). Queued containers start on their own, one at a time, when the host is free, even with nobody
+   on the page. **Take out of queue** removes one before it starts.
+6. **The Proxmox host itself** (hub 2.61.0, host script 5: paste the setup lines again when the card says "update the
+   script on the host"). Under the table, "<host> itself" shows the host's own updates from a simulated
+   `apt full-upgrade`, with a **new kernel** badge when one is included. **Install host updates** runs
+   `apt full-upgrade` (Proxmox's recommended way, keeping changed config files) as the systemd job `titt-host-upgrade`.
+   It never runs at the same time as a container install (it queues), and it **never restarts the host**: containers
+   and VMs keep running. When the host runs an older kernel than the newest installed, the card says **restart
+   needed**; restart it yourself at a quiet time (Proxmox > the node > Reboot), remembering that stops every guest on
+   it, including the hub if it lives there. If the upgrade would remove Proxmox packages (usually wrong package
+   sources), the hub refuses and says so. With the enterprise repository and no subscription, the check says to switch
+   to No-Subscription (Proxmox > node > Updates > Repositories). Log: `/var/log/titt-ct-updates/host.log`.
 
 The hub can't log in? Port 22 from the hub to the host must be open, and root key login allowed (Proxmox's default).
 For a site reached over the hub's VPN through a site box that forwards only WinRM (BWL's CT 100, 192.168.60.21),
@@ -1256,3 +1274,121 @@ router has seen it in the last 2 hours: missing agent, usually Wi-Fi) or **switc
 agent if it can reach it, otherwise it tells you why and shows the line to run on it as administrator. Once the
 site's Prometheus is linked to the hub's list (`sh site/discovery.sh <token>`, shown at the bottom of the card), a
 machine added here is checked within about 5 minutes, with no targets file to edit.
+
+## Part AP: Job channel, so the hub needs no passwords or WinRM (hub 2.58.0, agent 1.7.0)
+
+The full design and security notes are in [docs/job-channel.md](docs/job-channel.md).
+
+1. **Hub:** Settings > Hub upkeep > Update now (2.58.0). HTTPS must be on.
+2. **Each site behind the VPN** (e.g. BWL's monitoring container 192.168.60.21), as root:
+   `sh site/agent-relay.sh` from the release's customer-kits. It ends with "Relay works" when the hub answers through it.
+   A site on the hub's own network (home) needs no relay.
+3. **Customer > Agents > Job channel:** check *Address the PCs use for the hub* (`https://192.168.60.21:8444` at a VPN
+   site, `https://<hub>:8443` on the hub's network) and Save. Then press **Set it up on the online ones now**, or on a PC
+   run the line the card shows, from the agent folder, as an administrator.
+4. **Approve** each machine on the card (or *Approve all*). They show **online** within a minute.
+5. Try a Live check or a fix on one machine. It now runs through the job channel (the activity log is the same).
+6. When all machines are online, choose **Job channel only**, Save, press **Close the hub's WinRM way in on every PC**,
+   and remove the admin accounts on Settings > Customers.
+
+## Part AQ: What's using the disk space (hub 2.59.0)
+
+Nothing to install: update the hub (Settings > Hub upkeep > Update now) and every Windows machine gets a **Disk space**
+tab. It uses the same way in as the fixes (the job channel, or WinRM with the admin account).
+
+1. Open a machine > **Disk space**. Each drive shows how full it is and when it was last scanned. Press **Scan**.
+2. The scan runs on the machine as a low-priority background task (scheduled task *Monitoring disk scan C*, script
+   `C:\ProgramData\monitoring\DiskScan.ps1`). It only reads. A PC usually takes under a minute, a big file server 10
+   minutes or more; the page updates by itself when it's done, and you can leave it meanwhile.
+3. Read the result from the top:
+   * **What you can do:** the biggest things worth acting on, largest first. Buttons appear only for safe ones:
+     *Clean up* (the usual Free up disk space), *Empty* (Recycle Bins: only items deleted more than 7 days ago),
+     *Remove* (Windows.old, once the 10-day roll-back time is over) and *Turn off* (hibernation, not on laptops).
+     *Clear* (hub 2.60.1) deletes the Outlook caches (.ost) of people who haven't signed in for 30 days; the same fix
+     is on Fix it > Disk with 30/60/90/180 days. It never touches .pst archives or anyone signed in now.
+     Everything else (other Outlook files, Downloads, old profiles, SQL logs, backups, checkpoints) is advice only.
+   * **What grew** since the previous scan of that drive, down to the folder or file that explains it.
+   * **What's using the space:** the treemap. Box size = space used, colour = the main kind of file in it. Click a box
+     to go into that folder; the path above it takes you back. The table under it lists the same folders.
+   * **Biggest files** and **Kinds of files**.
+4. **Low disk space alerts** (DiskSpaceLow, DiskSpaceCritical, DiskWillFillWithin7Days) start a scan of that drive by
+   themselves, at most once every 6 hours per drive, and their links say *See what's using the space*.
+
+Notes: folders and files under 0.2% of the used space (at least 20 MB) are added up rather than listed one by one.
+Junctions aren't followed, and OneDrive online-only files aren't counted, as they take no space. WinSxS looks bigger
+than it is because its files are shared with System32. Space in use that no folder explains (file system tables,
+shadow copies, files held open after being deleted) is shown separately.
+
+## Part AR: Performance graphs, live mode and saved recordings (hub 2.60.0)
+
+Nothing to install: update the hub and every Windows machine gets a **Performance** tab (next to Health). No agent
+update is needed.
+
+1. **Graphs:** CPU, memory, disk speed (read and write), disk busy (the busiest drive), network (received and sent) and,
+   when the agent reports it, CPU temperature. Pick **1 hour, 6 hours, 24 hours, 7 days or 30 days**. Each graph shows
+   the latest value, the average and the highest over the period.
+   * From 24 hours up, each point is an average, so the **highest value in each step** is shaded behind the CPU and
+     memory lines. A short spike still shows.
+   * **Hover** to read every graph at the same moment. **Click** to pin a moment: the values are listed above the
+     graphs, with **Look back at what was busy then** (Health > Look back for that time).
+   * Dotted lines are restarts. Gaps are times the machine was off or not reporting.
+   * **Busiest programs** over the period (average CPU, and the most memory at any point) needs the windows_exporter
+     process collector. Without it, live mode still shows them.
+2. **Live:** samples the machine every second (Get-Counter and Get-Process, read only) over the job channel, or WinRM
+   when the agent isn't on it. Each job brings back about 6 seconds of samples plus the busiest programs, and the
+   page asks for the next one straight away. The graphs show the last 5 minutes (the grey part on the left is the
+   hub's own 15-second history). It pauses when the browser tab is hidden and stops by itself after 5 minutes
+   (**Keep watching** starts it again). Two people watching the same machine share the samples.
+   The counter names are the English ones, so a Windows in another language shows an error in live mode (the history
+   graphs still work).
+3. **Save:** keeps everything the graphs show (every point, the restarts and the busiest programs) under a name and an
+   optional note. Recordings are stored in the hub's database, so they outlive Prometheus' own history. Save during a
+   slow spell in live mode, or before a change (new SSD, more memory, a software update) to compare after.
+4. **Saved recordings** (at the bottom of the tab): open one to see its graphs again. **Compare with now** lays the
+   same length of time ending now over it as dashed lines (aligned at the start). **CSV** downloads it for Excel
+   (one row per time, one column per line, then the busiest programs). **Download CSV** at the top does the same for
+   what's on screen without saving it. The hub keeps the newest 200 recordings.
+
+## Part AS: Logs and dashboards, Grafana + Loki (hub 2.62.0)
+
+Optional. It keeps the important log lines from every machine on the hub (Windows event logs, Linux and Proxmox
+journals), so you can search them, see them next to the graphs, and (from hub 2.63.0) have alert emails, Ask and Fix it
+use them. It also adds Grafana with ready-made TITT dashboards.
+
+1. **Memory first.** Grafana and Loki need about 400 MB more than the hub alone. Give the hub's container 3 GB
+   (Proxmox: the hub's container > Resources > Memory > 3072, no restart needed). The card warns you if it's less.
+2. **Settings > Hub upkeep > Logs and dashboards > Turn on logs and dashboards.** Pick how long to keep logs (30 days
+   is the default). The hub installs Grafana and Loki from Grafana's signed download site (apt.grafana.com), sets them
+   up and starts them. It takes 2 to 5 minutes and the card refreshes itself. Both listen on the hub only (127.0.0.1).
+   Nothing new is opened on the network, and the hub stays private.
+3. **Open Grafana** on the card (or go to `https://<hub>:8443/grafana/`). You're signed in with your hub sign-in, so
+   there's no second password. The TITT folder has six dashboards: Fleet, Windows machine, Linux and Proxmox, Internet
+   and network, UPS and power, and Logs. They're read-only. Use **Save as** to make your own copy to change.
+4. **Windows PCs** send their event log lines through the job agent (agent 1.8.0): errors and warnings from System and
+   Application, failed sign-ins, lockouts and admin-group changes from Security, and Defender detections. Machines
+   join the job channel under Customer > Agents > Job channel (Part AP). They start sending within a minute of the
+   agent updating, with nothing else to set up.
+5. **Linux, Proxmox hosts and site boxes:** open **Send logs from Linux, Proxmox hosts and site boxes** on the card and
+   paste the customer's line on each machine, as root. It installs the `titt-logs` service, which sends the journal's
+   warnings and errors, sign-in failures, and Proxmox backup, replication and HA messages. At a site on the VPN, the
+   line goes through the site box's agent relay (`:8444`, Customer > Agents > Job channel), so set that up first. The
+   line pins the hub's certificate, so it can't be pointed at anything else. Check it with `systemctl status titt-logs`.
+6. **Each machine's Logs tab** shows its lines with a level and text filter, plus **Open in Grafana**.
+
+7. **What the hub does with them** (nothing to set up):
+   * Alert emails get an "In its log just before" part.
+   * The AI advice and Ask see the cleaned lines. Names, addresses and secrets are removed, and sign-ins go as counts
+     only. To keep logs away from AI entirely, use Settings on the card > "Log lines in alert emails' AI advice and
+     in Ask" > Never.
+   * After each Fix it, the Activity tab says whether the errors stopped.
+   * Nine log alerts (failed sign-in bursts, service crash loops, disk errors, backup errors, Defender detections,
+     Security log cleared, admin group changes) email like any other alert. Untick any you don't want under Settings
+     on the card.
+   * Machine > Health > What changed reads the stored logs when the PC's agent is 1.8.0 or later, so it also works
+     for a PC that's switched off.
+
+Limits: each customer can send at most 300 MB a day (Settings on the card). Lines over 4,000 characters are cut, and
+lines older than 6 days are refused. The self-check emails you if Loki or Grafana stops. **Update Grafana and Loki**
+on the card upgrades both. **Turn off** stops them and keeps the logs. **Turn off and delete the logs** also deletes
+them. Files: settings in `/etc/hub-logs` (rewritten by the hub), data in `/var/lib/hub-logs` (Docker:
+`/opt/alert-assistant/logs-data`). Logs aren't in the nightly hub backup.

@@ -17,6 +17,8 @@ Machines that are offline at the start are skipped and listed in the summary.
 """
 import calendar
 import json
+import safefile
+import store
 import logging
 import os
 import sys
@@ -40,17 +42,13 @@ USER = "patch-night"
 
 def _load(path, default):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return default
 
 
 def _save(path, data):
-    os.makedirs(A.STATE_DIR, exist_ok=True)
-    with open(path + ".tmp", "w") as f:
-        json.dump(data, f, indent=1)
-    os.replace(path + ".tmp", path)
+    store.save(path, data, indent=1)
 
 
 def get_conf(customer):

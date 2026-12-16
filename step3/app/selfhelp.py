@@ -10,6 +10,8 @@ last 24 hours and emails IT the verdict (and opens a Zammad ticket with it attac
 goes to the AI.
 """
 import json
+import safefile
+import store
 import logging
 import os
 import time
@@ -44,16 +46,13 @@ Remove-Item -Force -ErrorAction SilentlyContinue "$env:PUBLIC\Desktop\Report a P
 
 def _load():
     try:
-        with open(SETTINGS) as f:
-            return json.load(f)
+        return store.read(SETTINGS)
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
-    with open(SETTINGS + ".tmp", "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(SETTINGS + ".tmp", SETTINGS)
+    store.save(SETTINGS, d, indent=1)
 
 
 def settings(cust):

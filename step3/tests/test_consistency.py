@@ -353,10 +353,13 @@ check(set(progs) == {"Zoom", "7-Zip"}, f"programs list: TeamViewer removed since
 
 # switched off on purpose (hub 2.52.0): grey everywhere, not counted as a problem, published for the alert rules
 import expected_off  # noqa: E402
-check(f"<a href='/machine?m=acme%7C{OFF}'>{OFF}</a><span class=badge>off</span>" in ov and "switched off</span>" in ov,
+check(f"<a href='/machine?m=acme%7C{OFF}'>{OFF}</a><span class='badge mute'>off</span>" in ov and re.search(r"<a class='badge mute' href='[^']*only=off'[^>]*>switched off</a>", ov) is not None,
       f"Overview shows {OFF} as switched off (grey), not down")
 check(re.search(r"Machines online</div><div class=v>4 / 5 \(\+1 off\)<", ov) is not None, "Overview KPI says 4 / 5 (+1 off)")
 check(re.search(rf"<b>{OFF}</b>.*?<span class='badge '>switched off</span></a>", ml) is not None, f"Machines list says {OFF} is switched off")
+only = W.machine_page({"m": f"{C}|{OFF}", "tab": "fix", "only": "off"})
+check("id=switched-off" in only and "Windows Update and restarts" not in only,
+      "Fix it with only=off shows just the switched-off setting (link from Overview cards and the app)")
 offpage = W.machine_page({"m": f"{C}|{OFF}", "tab": "fix"})
 check("Switched off on purpose" in offpage and "badge bad'>offline" not in offpage, f"{OFF}'s page shows the setting, no red offline")
 appm = {x["name"]: x for x in api.machines(W, {}, None)["machines"]}
@@ -420,7 +423,7 @@ def _w_prom(q, at=None):
     if q.startswith("pve_guest_info"):
         return []
     return _pve_prom(q, at)
-W.prom = _w_prom
+W.patch("prom", _w_prom)
 card = W.pve_guests_cards(C)
 check("Containers and VMs on pve2" in card and "switched off on purpose</span>" in card and "badge bad" not in card,
       "Overview: a marked host that's off gets a grey card")
@@ -428,7 +431,7 @@ expected_off.set_(C, "pve2", False, "", "test")
 card = W.pve_guests_cards(C)
 check("not answering" in card and "Mark the host as switched off on purpose" in card,
       "Overview: an unmarked host that's off is red and offers the setting right there")
-W.prom = _wp
+W.patch("prom", _wp)
 check(not expected_off.is_set(C, "PC1"), "unmarking the host: its guests alert as normal again")
 # Hyper-V: PC2 hosts VMs PC3 (a checked machine) and TEST01
 expected_off.set_(C, "PC2", True, "0", "test")
@@ -465,6 +468,9 @@ _pc = {"ad": True, "ports": [], "kind": "windows"}
 check(discovery._action(dict(_pc, seen=_t.time() - 600)) == "silent", "AD PC seen by the router 10 min ago but silent = 'silent'")
 check(discovery._action(dict(_pc, seen=_t.time() - 3 * 86400)) == "offline", "AD PC the router hasn't seen lately = 'offline'")
 check(discovery._action(dict(_pc)) == "offline", "AD PC with no router data = 'offline'")
+check(discovery._action(dict(_pc, ports=[5985], winrm=True, shared=["BWL-DT02"])) == "shared",
+      "AD PCs that DNS puts on the same address aren't all called 'switched on, deploy' (hub 2.56.3)")
+check("out of date" in discovery.ACTION_TEXT["shared"] and "name first" in discovery.ACTION_TEXT["shared"], "the shared-address row explains it and that Deploy is safe")
 check("switched on" in discovery.ACTION_TEXT["silent"].lower() and "Wi-Fi" in discovery.ACTION_TEXT["silent"],
       "the 'silent' row says it's on and points at the Wi-Fi fix")
 _hd = _A.has_domain
@@ -550,7 +556,7 @@ _ad.pick_dc = _pdc
 
 # Live check runs in the background (hub 2.56.0): the page comes back at once, the result arrives via /live-result
 _lh = W._live_html
-W._live_html = lambda q: (_t.sleep(0.3), "<p>RESULT " + q["m"] + "</p>")[1]
+W.patch("_live_html", lambda q: (_t.sleep(0.3), "<p>RESULT " + q["m"] + "</p>")[1])
 _p1 = W.live_page({"m": C + "|PC1", "live": "1", "s": "60"})
 _job = re.search(r'var job="([^"]+)"', _p1).group(1)
 check("Checking PC1" in _p1 and "/live-result" in _p1 and W.live_result(_job) == "", "live check page returns at once with Checking...")
@@ -559,11 +565,11 @@ check(W.live_result(_job) == "<p>RESULT " + C + "|PC1</p>", "the finished live c
 check(W.live_page({"m": C + "|PC1", "live": "1", "job": _job}).startswith("<p>RESULT"), "a refresh with job= shows the result, no new run")
 check("Checking PC2" in W.live_page({"m": C + "|PC2", "live": "1", "job": _job}), "another machine's job id starts a new check")
 check(W.live_result("nope") is None, "unknown job = None (404)")
-W._live_html = lambda q: 1 / 0
+W.patch("_live_html", lambda q: 1 / 0)
 _j2 = re.search(r'var job="([^"]+)"', W.live_page({"m": C + "|PC1", "live": "1"})).group(1)
 _t.sleep(0.3)
 check("Live check failed" in (W.live_result(_j2) or ""), "a crashing live check shows an error instead of spinning forever")
-W._live_html = _lh
+W.patch("_live_html", _lh)
 
 # one-click agent in Proxmox Windows VMs (hub 2.52.0): what the host's answer means
 import pve_vm_agent  # noqa: E402
@@ -578,6 +584,19 @@ bad = pve_vm_agent.parse('TITT 4 pve\nEXEC {"exitcode":0,"exited":1,"out-data":"
 check(not bad["ok"] and "no internet" in bad["log"], "a failed install inside the VM is reported as failed")
 slow = pve_vm_agent.parse('TITT 4 pve\nEXEC {"exited":0,"pid":1234}\nEND\n')
 check(slow["still_running"] and not slow["ok"], "an install still running after the timeout isn't called done")
+
+# off-hub safety (hub 2.57.0): the card loads, and the checklist doesn't call either part done without evidence
+hub_html = W.hub_upkeep({})
+check("id=offsite" in hub_html and "This card failed to load" not in hub_html.split("id=offsite")[1][:400],
+      "Settings > Hub upkeep shows the Off-hub safety card")
+hs = {x["key"]: x["state"] for x in setup_check.items(W) if x["group"] == "The hub"}
+check(hs.get("heartbeat") == "todo" and hs.get("offsite") == "todo",
+      f"set-up checklist: outside watch {hs.get('heartbeat')!r} and backup copy {hs.get('offsite')!r} are to-do when not set up")
+import safefile  # noqa: E402
+_p = os.path.join(STATE, "jl.jsonl")
+with open(_p, "w") as f:
+    f.write('{"t": 1}\n{"t": 2, "half-written\n{"t": 3}\n')
+check([r["t"] for r in safefile.read_jsonl(_p)] == [1, 3], "a half-written line in an append-only log is skipped, not fatal")
 
 # times are UK time even on a UTC host
 t = NOW

@@ -1,0 +1,160 @@
+[
+ {
+  "name": "signin",
+  "url": "/login",
+  "nologin": true,
+  "w": 900,
+  "h": 720,
+  "fill": [
+   [
+    "#user",
+    "admin"
+   ]
+  ],
+  "hl": [
+   "#pw"
+  ],
+  "nums": false
+ },
+ {
+  "name": "checklist",
+  "url": "/settings?tab=health",
+  "el": ".card:has(h2:has-text('Set-up checklist'))",
+  "maxh": 620,
+  "pad": 12
+ },
+ {
+  "name": "email",
+  "url": "/settings?tab=hub",
+  "el": ".card:has(h2:has-text('Email and phone alerts'))",
+  "hl": [
+   "button:has-text('Save') >> nth=0"
+  ],
+  "pad": 12
+ },
+ {
+  "name": "add-customer",
+  "url": "/settings?tab=customers",
+  "el": ".card:has(h2:has-text('Add a customer'))",
+  "hl": [
+   "button:has-text('Add customer')"
+  ],
+  "pad": 16
+ },
+ {
+  "name": "admin-account",
+  "url": "/settings?tab=customers",
+  "el": ".card:has(h2:has-text('Admin account for fixes'))",
+  "hl": [
+   "button:has-text('Save')"
+  ],
+  "pad": 16
+ },
+ {
+  "name": "agents",
+  "url": "/customer?c=acme&tab=agents",
+  "el": ".card:has(h2:has-text('Machines not monitored yet'))",
+  "hl": [
+   "button:has-text('Scan now')",
+   "button:has-text('Add a machine')"
+  ],
+  "pad": 16
+ },
+ {
+  "name": "github",
+  "url": "/settings?tab=hub",
+  "el": ".card:has(h2:has-text('Updates from GitHub'))",
+  "hl": [
+   "input[placeholder^='github_pat']"
+  ],
+  "pad": 12
+ },
+ {
+  "name": "today",
+  "url": "/today",
+  "h": 860,
+  "hl": [
+   ".card:has(h2:has-text('Needs you'))"
+  ]
+ },
+ {
+  "name": "overview",
+  "url": "/",
+  "h": 820
+ },
+ {
+  "name": "machines",
+  "url": "/machine",
+  "h": 560
+ },
+ {
+  "name": "machine",
+  "url": "/machine?m=acme%7CXRAY-PC",
+  "h": 620,
+  "hl": [
+   "a:has-text('Fix: Free up space')",
+   "text=Live check >> nth=0"
+  ]
+ },
+ {
+  "name": "fixit",
+  "url": "/machine?m=acme%7CXRAY-PC&tab=fix",
+  "clip": {
+   "x": 40,
+   "y": 245,
+   "width": 1200,
+   "height": 920
+  },
+  "hl": [
+   "a:has-text('Fix it')",
+   "button:has-text('Clean up')"
+  ],
+  "h": 1300
+ },
+ {
+  "name": "ignore",
+  "url": "/machine?m=acme%7CXRAY-PC",
+  "clip": {
+   "x": 40,
+   "y": 70,
+   "width": 1200,
+   "height": 220
+  },
+  "hl": [
+   "a:has-text('Ignore') >> nth=0"
+  ]
+ },
+ {
+  "name": "ask",
+  "url": "/chat",
+  "h": 500,
+  "fill": [
+   [
+    "textarea",
+    "Why is XRAY-PC running out of disk space?"
+   ]
+  ],
+  "hl": [
+   "button:has-text('Ask') >> nth=-1"
+  ]
+ },
+ {
+  "name": "update-now",
+  "url": "/settings?tab=hub",
+  "el": ".card:has(h2:has-text('Updates from GitHub'))",
+  "hl": [
+   "button:has-text('Update now')"
+  ],
+  "pad": 12
+ },
+ {
+  "name": "nav",
+  "url": "/today",
+  "clip": {
+   "x": 0,
+   "y": 0,
+   "width": 1280,
+   "height": 60
+  }
+ }
+]

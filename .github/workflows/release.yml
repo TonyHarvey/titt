@@ -30,13 +30,19 @@ jobs:
       - name: Cross-page consistency test
         if: steps.v.outputs.exists != '1'
         run: |
-          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q requests pydantic
+          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q requests pydantic cryptography
           /tmp/t/bin/python step3/tests/test_consistency.py
           /tmp/t/bin/python step3/tests/test_zammad.py
+          python3 step3/tests/test_store.py
+          /tmp/t/bin/python step3/tests/test_agent_channel.py
+          /tmp/t/bin/python step3/tests/test_diskspace.py
+          /tmp/t/bin/python step3/tests/test_pve_updates.py
       - name: Build
         if: steps.v.outputs.exists != '1'
         run: |
           mkdir -p dist
+          cp INSTALL-GUIDE.md CHANGELOG.md step3/     # one copy in the repo (root); the bundle still carries both
+          cp step4/agent/TITT-Agent.ps1 step3/app/    # the hub puts the job-channel agent on PCs itself (hub 2.58.0)
           tar czf "dist/hub-${{ steps.v.outputs.hub }}.tar.gz" --exclude=__pycache__ step3
           cp step3/hub-install.sh dist/hub-install.sh
           (cd step4 && zip -qr "../dist/agent-${{ steps.v.outputs.agent }}.zip" agent)

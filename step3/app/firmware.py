@@ -12,6 +12,8 @@ HP/HPE: Gen10 and later, from the Service Pack for ProLiant (SPP), which HPE has
 Queue and history: /var/lib/alert-assistant/firmware.json
 """
 import json
+import safefile
+import store
 import os
 import re
 import time
@@ -188,18 +190,13 @@ def check_script(params, customer=None):
 
 def _load():
     try:
-        with open(STATE) as f:
-            return json.load(f)
+        return store.read(STATE)
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
-    os.makedirs(A.STATE_DIR, exist_ok=True)
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(tmp, STATE)
+    store.save(STATE, d, indent=1)
 
 
 def queued(customer, machine=None):

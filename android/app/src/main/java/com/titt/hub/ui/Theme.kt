@@ -54,6 +54,9 @@ private val type = Typography(
 
 val MonoStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp)
 
+/** True when the dark colours are in use (phone in dark mode, or TV): status colours switch to their light shades. */
+val LocalDark = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 /** True on Android TV: screens hide phone-only bits (notifications, battery) and show a strong focus highlight. */
 val LocalTv = androidx.compose.runtime.staticCompositionLocalOf { false }
 
@@ -79,7 +82,7 @@ fun TittTheme(tv: Boolean = false, content: @Composable () -> Unit) {
         val ripple = if (tv) androidx.compose.material3.RippleConfiguration(Color.White,
             androidx.compose.material.ripple.RippleAlpha(draggedAlpha = 0.3f, focusedAlpha = 0.3f, hoveredAlpha = 0.2f, pressedAlpha = 0.4f))
         else androidx.compose.material3.RippleConfiguration()
-        androidx.compose.runtime.CompositionLocalProvider(LocalTv provides tv, androidx.compose.material3.LocalRippleConfiguration provides ripple) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalTv provides tv, LocalDark provides dark, androidx.compose.material3.LocalRippleConfiguration provides ripple) {
             // Surface sets the text colour for everything inside, so text is light in dark mode
             androidx.compose.material3.Surface(color = colors.background, contentColor = colors.onBackground, content = content)
         }

@@ -10,6 +10,8 @@ explains each problem in plain English and fixes the common ones with one click.
 
 ![Overview](docs/screenshots/overview.png)
 
+**New here? Start with the picture guides:** [Simple install guide](docs/guides/INSTALL.md) · [Simple user guide](docs/guides/USER-GUIDE.md)
+
 </div>
 
 ---

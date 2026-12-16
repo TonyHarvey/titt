@@ -158,7 +158,7 @@ install_base() {  # packages, Prometheus, Alertmanager (skipped in Docker: the i
   export DEBIAN_FRONTEND=noninteractive
   say "Installing packages"
   apt-get update -qq
-  apt-get install -y -qq python3 python3-venv wireguard-tools curl ca-certificates apache2-utils openssl iproute2 tar >/dev/null
+  apt-get install -y -qq python3 python3-venv wireguard-tools curl ca-certificates apache2-utils openssl iproute2 tar openssh-client >/dev/null
   local arch; arch=$(dpkg --print-architecture); case "$arch" in amd64|arm64) ;; armhf|armel) die "This is a 32-bit system: on a Raspberry Pi, install Raspberry Pi OS Lite (64-bit) and try again" ;; *) die "Unsupported CPU ($arch)" ;; esac
   id prometheus &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin prometheus
   fetch() {  # fetch name version

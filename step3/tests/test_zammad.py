@@ -213,7 +213,8 @@ except ValueError as e:
 msg = Zm.action({"op": "save", "url": ZURL + "/#dashboard", "token": TOKEN, "group": "IT", "sev_critical": "on",
                  "enabled": "on", "staff": "on", "close": "close", "org_acme": "Acme Ltd"}, "admin")
 check("signed in to Zammad as Monitoring Hub" in msg, f"saved: {msg}")
-check(oct(os.stat(Zm.FILE).st_mode & 0o777) == "0o600", "settings file (with the token) is 600")
+import store  # noqa: E402
+check(oct(os.stat(store.db_path()).st_mode & 0o777) == "0o600", "the hub database (with the token) is 600")
 check(Zm.conf()["url"] == ZURL, "address cleaned (no /#dashboard)")
 msg2 = Zm.action({"op": "save", "url": ZURL, "token": "", "group": "IT", "sev_critical": "on", "enabled": "on",
                   "staff": "on", "org_acme": "Acme Ltd"}, "admin")

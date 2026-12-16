@@ -36,10 +36,11 @@ Set-Content -Path '__MARKER__' -Value ("The monitoring agent was removed by the 
 
 # scheduled tasks
 $names = 'Monitoring inventory', 'Monitoring events', 'Monitoring backups', 'Monitoring CPU temperature',
-         'Monitoring agent update', 'Monitoring winget', 'Monitoring uninstall', 'Monitoring share check'
+         'Monitoring agent update', 'Monitoring winget', 'Monitoring uninstall', 'Monitoring share check', 'TITT job agent'
 $n = 0
 foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.TaskName })) {
-  Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue
+  # the job agent may be the one running this: unregister it but let it finish (it stops once its files are gone)
+  if ($t.TaskName -ne 'TITT job agent') { Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue }
   Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction SilentlyContinue
   $n++
 }
@@ -184,6 +185,11 @@ def uninstall(cust, name, confirm, user):
             msg = f"{name}: {e}"
         raise A.ActionError(msg + " The hub is still checking it.")
     rest = _stop_checking(cust, name, user, "windows")
+    try:      # hub 2.58.0: its job-channel agent goes too
+        import agent_jobs
+        agent_jobs.forget_machine(cust, name)
+    except Exception:
+        pass
     res = (f"Monitoring agent uninstalled from {name}. {out} {rest} "
            "To monitor it again: Customer > Agents, press undo next to it under Ignored, then Deploy agent. No waiting.")
     A.audit({"customer": cust, "machine": name, "action": "fix", "fix": "uninstall-agent", "stage": "done", "user": user,

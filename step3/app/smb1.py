@@ -1,6 +1,8 @@
 """SMBv1: explain who still uses it (and for what) before switching it off, and switch off the
 SMBv1 *client* on the machines that are still talking it."""
 import json
+import safefile
+import store
 import re
 
 import actions as A
@@ -95,18 +97,13 @@ FIXED = os.path.join(STATE_DIR, "smb1_client_fixed.json")
 
 def _fixed():
     try:
-        with open(FIXED) as f:
-            return json.load(f)
+        return store.read(FIXED)
     except (OSError, ValueError):
         return {}
 
 
 def mark_client_fixed(customer, machine):
-    d = _fixed()
-    d[f"{customer}|{machine.upper()}"] = time.time()
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(FIXED, "w") as f:
-        json.dump(d, f)
+    store.update(FIXED, lambda d: d.__setitem__(f"{customer}|{machine.upper()}", time.time()), {})
 
 
 def parse(out):

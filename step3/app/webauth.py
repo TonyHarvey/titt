@@ -14,6 +14,8 @@ import base64
 import hashlib
 import hmac
 import json
+import safefile
+import store
 import logging
 import os
 import secrets
@@ -40,19 +42,13 @@ FRESH_CODES = []     # recovery codes just made: shown once on the next Hub upke
 
 def _load(path, default):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return store.read(path)
     except (OSError, ValueError):
         return default
 
 
 def _save(path, data):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    store.save(path, data, mode=0o600)
 
 
 def _h(token):

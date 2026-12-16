@@ -21,4 +21,10 @@ else
   fi
   echo ">> Hub is running ($(sed -n 's/^HUB_VERSION = "\(.*\)"/\1/p' /opt/alert-assistant/app/version.py))"
 fi
+# hub 2.62.0: logs and dashboards were on, but a new container (image rebuild) has lost Grafana and Loki: put them back
+L=/var/lib/alert-assistant/logs-setup
+if grep -q '"state": *"on"' "$L/status.json" 2>/dev/null && [ ! -x /usr/bin/loki ]; then
+  echo ">> Putting Grafana and Loki back (logs and dashboards are on)"
+  printf '{"op": "refresh", "user": "container start", "was": "on"}\n' > "$L/request.json"
+fi
 wait $SUP

@@ -24,7 +24,9 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import store
 import logging
+import os
 import re
 import secrets
 import socket
@@ -79,11 +81,15 @@ def settings(cust):
 
 
 def _upd(cust, fn):
-    d = _load()
-    st = d.setdefault(cust, {})
-    r = fn(st)
-    _save(d)
-    return r
+    """Change one customer's settings under the database lock (hub 2.57.0), so two changes at once both stick."""
+    out = {}
+
+    def f(d):
+        d = d if isinstance(d, dict) else {}
+        out["r"] = fn(d.setdefault(cust, {}))
+        return d
+    store.update(os.path.join(CW.STATE_DIR, STATE), f, {})
+    return out.get("r")
 
 
 def token(cust):
@@ -290,6 +296,15 @@ def scan(cust):
             continue                     # monitored under another name (e.g. by IP)
         found[n] = {"key": n, "name": n, "ad": True, "os": c.get("os", ""), "dns": c.get("dns", ""), "ip": ip,
                     "days": c.get("days"), "server": "server" in c.get("os", "").lower(), "mac": ""}
+    # Several AD computers with the same address = old DNS records (typically VPN dial-in addresses, which every
+    # remote laptop gets in turn). Only one of them, at most, is really there (hub 2.56.3).
+    per_ip = {}
+    for f in found.values():
+        if f.get("ip"):
+            per_ip.setdefault(f["ip"], []).append(f["name"])
+    for f in found.values():
+        if len(per_ip.get(f.get("ip"), [])) > 1:
+            f["shared"] = sorted(n for n in per_ip[f["ip"]] if n != f["name"])
     by_ip = {f["ip"]: f for f in found.values() if f.get("ip")}
     for ip, (mac, d) in arp.items():
         if ip in ips:
@@ -325,6 +340,8 @@ def scan(cust):
 
 
 def _action(f):
+    if f.get("ad") and f.get("shared"):
+        return "shared"
     if f.get("ad"):
         if not f.get("ports"):
             # the router saw it lately: it's on, but drops everything from the hub (no agent = no firewall rule),
@@ -345,7 +362,7 @@ def findings(cust):
     st = settings(cust)
     out = []
     for k, f in st.get("found", {}).items():
-        if k in st.get("ignored", {}) or f["action"] not in ("deploy", "add", "nowinrm", "silent", "manual-windows", "add-linux",
+        if k in st.get("ignored", {}) or f["action"] not in ("deploy", "add", "nowinrm", "silent", "shared", "manual-windows", "add-linux",
                                                               "proxmox"):
             continue
         out.append({"key": f"disc:{k}", "severity": "warning",
@@ -380,7 +397,7 @@ def deploy(cust, key, user):
     import agent_update
     st = settings(cust)
     f = st.get("found", {}).get(key)
-    if not f or f.get("action") not in ("deploy", "add", "nowinrm") or not f.get("ad"):
+    if not f or f.get("action") not in ("deploy", "add", "nowinrm", "shared") or not f.get("ad"):
         raise A.ActionError("That machine isn't on the list any more (scan again).")
     name, ip = f["name"], f.get("ip", "")
     if not NAME_RE.match(name) or not _in_site(cust, ip):
@@ -607,6 +624,10 @@ ACTION_TEXT = {
     "add": "The agent is already installed; it just isn't in the site's list of machines to check.",
     "nowinrm": "Domain PC, switched on, but remote management (WinRM) doesn't answer. Restarting it lets the startup policy "
                "install the agent, or run Install-Monitoring.ps1 on it.",
+    "shared": "Its DNS record gives the same address as other computers (listed), so the record is out of date: "
+              "usually an old VPN dial-in or DHCP address. Only one of them can really be there now. Deploy checks the "
+              "computer's name first, so it only installs on the right one and tells you who is really there. Fix the "
+              "records by turning on DNS scavenging, or wait until each PC next connects.",
     "silent": "Switched on (the router saw it in the last 2 hours) but it ignores the hub: the agent and its firewall rule "
               "aren't on it. Usually a Wi-Fi laptop, which misses the startup policy. The Wi-Fi laptop policy below fixes "
               "it, or run Install-Monitoring.ps1 on it as administrator.",
@@ -634,12 +655,12 @@ def card(cust, csrf):
         return (f"<form method=post action=/actions/discovery style='display:inline'{conf}>{hid}<input type=hidden name=op value={op}>"
                 f"<input type=hidden name=key value='{esc(key)}'>{extra}<button class={cls}>{esc(label)}</button></form>")
     found = {k: f for k, f in st.get("found", {}).items() if k not in st.get("ignored", {})}
-    order = ["deploy", "add", "add-linux", "nowinrm", "silent", "manual-windows", "offline", "proxmox", "bmc", "manual-linux", "info"]
+    order = ["deploy", "add", "add-linux", "nowinrm", "silent", "shared", "manual-windows", "offline", "proxmox", "bmc", "manual-linux", "info"]
     rows, other = [], []
     for k, f in sorted(found.items(), key=lambda kv: (order.index(kv[1]["action"]), kv[1].get("name") or kv[1].get("ip", ""))):
         a = f["action"]
         btns = []
-        if a in ("deploy", "nowinrm"):
+        if a in ("deploy", "nowinrm", "shared"):
             btns.append(form("deploy", k, "Deploy agent", "" if a == "deploy" else "sec",
                              confirm=f"Install the monitoring agent on {f['name']} now?"))
         elif a == "add":
@@ -650,6 +671,8 @@ def card(cust, csrf):
         what = esc(f.get("label", ""))
         if f.get("os"):
             what += f"<div class=muted>{esc(f['os'])}</div>"
+        if f.get("shared"):
+            what += f"<div class=muted>same address as {esc(', '.join(f['shared'][:4]))}{' …' if len(f['shared']) > 4 else ''}</div>"
         if f.get("hint") and f.get("kind") != "windows":
             what += f"<div class=muted>{esc(f['hint'][:60])}</div>"
         (rows if a != "info" else other).append(f"<tr><td><b>{esc(f.get('name') or '-')}</b><div class=muted>{esc(f.get('ip') or 'no address')}"

@@ -12,6 +12,7 @@ new evidence after the fresh start, marked "again since the fresh start" when th
 Nothing is silenced in Alertmanager and nothing is deleted.
 """
 import json
+import store
 import logging
 import re
 import time
@@ -32,8 +33,7 @@ def load():
     """{(customer, HOST): time of its Start fresh}."""
     try:
         import fixes
-        with open(fixes.FRESH_STORE) as f:
-            return {(k.split("|", 1)[0], host(k.split("|", 1)[1])): v for k, v in json.load(f).items() if "|" in k and v}
+        return {(k.split("|", 1)[0], host(k.split("|", 1)[1])): v for k, v in store.read(fixes.FRESH_STORE).items() if "|" in k and v}
     except (OSError, ValueError, ImportError):
         return {}
 

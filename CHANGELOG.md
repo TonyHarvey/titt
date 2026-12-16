@@ -8,6 +8,286 @@ How to check what you're running:
 
 When I send a new build, its hub and agent version numbers are listed here.
 
+## Hub 2.63.0 / TITT for Android 1.4.0 (16 Dec 2026)
+
+**The phone and TV app catch up with hub 2.57 to 2.62.**
+
+* **Machine > Performance, native in the app.** Graphs for CPU, memory, disk speed, disk busy, network and CPU
+  temperature over 1 hour to 30 days, with the latest, average and highest, restarts as dotted lines and the peak
+  shaded behind CPU and memory. Tap a graph to read every graph at that moment. **Live** samples the machine every
+  second for up to 5 minutes, with the busiest programs updating as you watch. Saved recordings open from the list.
+  New hub API: `GET /api/v1/perf`, `POST /api/v1/perf/live` (same data as the web page).
+* **Disk space** shows its treemap in the app (tap a box to go into it), the colour key, the drives' usage bars, and
+  reloads by itself while a scan runs.
+* The machine screen links to the new tabs: **Performance**, **Disk space** and **Logs**.
+* **Open Grafana** (Logs and dashboards) opens in the phone's browser, where the hub signs you in.
+* Everything else from 2.57 to 2.62 already works in the app, because it draws the hub's own pages: job channel and
+  agent approvals, Outlook cache clean-up, Proxmox container queue and host updates, the Logs tab and the Logs and
+  dashboards card.
+
+## Hub 2.62.0 / agent 1.8.0 (16 Dec 2026)
+
+**Logs and dashboards (Grafana + Loki), optional, switched on from the hub.** Settings > Hub upkeep has a new card,
+**Logs and dashboards**. Its **Turn on** button installs Grafana and Loki on the hub itself from Grafana's signed apt
+repository, writes their settings, starts them and checks they answer, in 2 to 5 minutes. This works the same on a
+Proxmox container, a VM and Docker. INSTALL-GUIDE Part AS.
+
+* **Grafana at /grafana/, behind the hub's sign-in.** Grafana listens on 127.0.0.1 only, and the hub signs you in as
+  your hub user (auth proxy), so there's no second password. Changes must come from the hub's own pages. Prometheus
+  and Loki are already connected.
+* **Six TITT dashboards**, built from the hub's own metric names: Fleet, Windows machine, Linux and Proxmox (with
+  guests), Internet and network, UPS and power, and Logs (search every machine).
+* **Machine > Logs tab:** the machine's log lines with a time, level and text filter, plus Open in Grafana.
+* **Linux, Proxmox hosts and site boxes** send their journal's warnings and errors, sign-in failures and Proxmox backup
+  messages with a one-line install from the card (`titt-logs` service, Python only). It sends over HTTPS with the hub's
+  certificate pinned, through the site box's agent relay. It picks up where it stopped, so nothing is lost while the
+  hub is out of reach.
+* **The hub stamps every line** with its customer (from the log token) and machine. A site can't post as another
+  customer. There's a daily cap per customer (300 MB by default), long lines are cut, and old lines are refused.
+* Self-check: emails you if Loki or Grafana stops (only when they're on). Update and Turn off buttons are on the card.
+* **Alert emails use the logs.** A new "In its log just before" part lists the machine's 5 most telling lines from the
+  30 minutes before the alert, grouped with counts and linked to its Logs tab. The AI advice also gets those lines
+  (recent_log_lines), so it can name the real cause, for example "Service Control Manager 7031".
+* **Ask uses them too.** For a machine you ask about, it gets that machine's last 24 hours of warnings and errors.
+* **What goes to the AI is cleaned first.** E-mail, IP and MAC addresses, user and account names, domain\user, SIDs,
+  GUIDs, home folders, and anything that looks like a password, key or token are replaced. Sign-in events go as counts
+  only. A setting on the card ("Log lines in ... AI") can keep logs out of AI completely.
+* **Did the fix work?** 30 to 90 minutes after a Fix it or auto-heal, the hub compares the machine's most frequent
+  errors from the hour before with the time since. It writes "Errors stopped" or "Still in its log" to the Activity
+  tab, and as a note on the machine's open Zammad ticket.
+* **Nine log alerts**, checked every minute by Loki's ruler. They arrive like any other alert (email with AI advice,
+  Zammad, Ignore). You can untick any of them on the card:
+  * a failed sign-in burst on Windows, and SSH failures on Linux
+  * a service crash loop
+  * disk or controller errors on Windows and on Linux
+  * a backup job error
+  * a Defender detection
+  * the Security log cleared
+  * someone added to an admin group
+* **What changed reads the stored logs.** Agent 1.8.0 also sends the information-level "change" events: installs,
+  drivers, new services, restarts, Windows updates and scheduled tasks. Machine > Health > What changed then answers
+  at once, even for a PC that's switched off. "Ask the PC instead" still asks the PC, which also lists programs run
+  for the first time. With older agents, it asks the PC as before.
+* **Agent 1.8.0: Windows event logs.** When the hub keeps logs, the job agent (TITT-Agent.ps1) sends new lines every
+  minute over the job channel (POST /agent/v1/logs, pinned HTTPS). It sends errors and warnings from System and
+  Application; failed sign-ins, lockouts, accounts made or removed, admin-group changes, a cleared Security log and
+  audit policy changes from Security; and Microsoft Defender detections. Nothing else leaves the PC. It remembers the
+  last record sent from each log (events.json), so nothing is sent twice and nothing is lost while the hub is away.
+  The first time, it sends the last hour only. While logs are off on the hub, it asks again every 30 minutes. The hub
+  files the lines under the agent's own customer and computer from its enrolment, never what the PC says.
+* Checked against the real Loki: all nine log alerts' queries are valid, and a Defender line made Loki's ruler send
+  LogDefenderThreat for the right customer and machine to Alertmanager.
+* Tested against the real Loki 3.7.11 and Grafana 13.4.0. The test covers the hub's settings, all six dashboards
+  loading, a Loki query through Grafana through the hub, the pinned sender and the Docker-style service manager. Not
+  yet tried: the apt install itself on a real hub.
+
+## Hub 2.61.1 (16 Dec 2026)
+
+**Fix: Machine > Performance "Busiest programs" failed on real hubs** (health test: "busiest programs query failed:
+422"). The memory query picked two metric names with one regex inside `max_over_time`, and Prometheus refuses that when
+a machine reports both (windows_exporter sends working-set and private bytes). Each name now has its own selector,
+joined with `or`; CPU and memory are queried separately so one can't hide the other. Checked against a real Prometheus
+3.1 with both metrics (the old query gave the same 422). test_perf.py now fails any query that picks metrics by a
+name regex.
+
+## Hub 2.61.0 (16 Dec 2026)
+
+**Updates for the Proxmox host itself, next to its containers.** Under the "Containers and VMs on <host>" table, a new
+"<host> itself" line shows the host's own waiting updates (security counted, a **new kernel** badge) and an **Install
+host updates** button. Details: INSTALL-GUIDE Part AL, step 6. Needs host script 5: paste the setup lines on the host
+again when the card asks.
+
+* Installs with `apt full-upgrade`, as Proxmox recommends, keeping changed config files, as the systemd job
+  `titt-host-upgrade` on the host, so it carries on if the hub (often a container on that host) loses contact.
+* **Never restarts the host.** When the running kernel is older than the newest installed (or the pinned one), the card
+  says **restart needed** and that restarting stops every container and VM on it, the hub included if it runs there.
+* One job at a time: host and container installs queue behind each other and start on their own.
+* Refuses an upgrade that would remove Proxmox packages (proxmox-ve, pve-*, qemu-server), which usually means wrong
+  package sources. A 401 from the enterprise repository is explained (switch to No-Subscription).
+* Checked every 6 hours with the containers, or **Check now**. The phone app gets the same buttons.
+* `step3/tests/test_pve_updates.py` now also runs the real host script against stand-in pct, apt-get and systemctl.
+
+## Hub 2.60.2 (16 Dec 2026)
+
+**Proxmox container updates: queue the others while one installs.** Before, starting an install in one container
+took the Install buttons away from the rest until it finished. Now they stay, labelled **Queue**, and the footer offers
+**Queue the rest**. Queued containers show "queued" (with *Take out of queue*) and start on their own, one at a time,
+as soon as the running install finishes. Nothing to paste on the Proxmox host; the queue is kept by the hub.
+
+* If the host was already busy with an install the hub didn't start, Install now queues instead of saying "try again".
+* *Last install* lists every container from the running install and its queue together.
+* The phone app shows the same Queue and Take out of queue buttons (it draws the web page's own forms).
+* The watchers job (every 15 minutes) also starts a waiting queue, so it carries on with nobody on the page.
+* New test: `step3/tests/test_pve_updates.py` (in CI), with a made-up Proxmox host.
+
+## Hub 2.60.1 (16 Dec 2026)
+
+This release also brings 2.60.0 (the Performance tab, below), which wasn't published on its own.
+
+**Clear the Outlook caches of people who no longer use a PC.** On a shared PC, the Outlook mailbox caches (.ost) of
+people who've left or moved desks can take many GB.
+
+* **Disk space > What you can do** adds them up: "Outlook caches of people who haven't signed in for 30 days" (names,
+  sizes, days away) with a **Clear** button.
+* **Fix it > Disk** has the same fix with a choice of 30, 60, 90 or 180 days.
+* Only .ost files (a copy of mail kept on the mail server; Outlook downloads it again if they come back). Never .pst
+  archives, anyone signed in now, a profile whose last sign-in is unknown, or a file that's open. The result lists who was
+  cleared and who was left alone, and why.
+* "Last signed in" now comes from the profile service's own load/unload times (Windows 10 and later), not only the
+  profile's last-used time, which other software also touches. The scan uses the same times.
+## Hub 2.60.0 (16 Dec 2026)
+
+**Machine > Performance: live resource graphs, and recordings you can keep.** A new tab on every Windows machine, like
+Task Manager's Performance tab. Details: INSTALL-GUIDE Part AR. No agent update needed.
+
+* **Graphs** for CPU, memory, disk speed, disk busy, network and CPU temperature over 1 hour to 30 days, from the hub's
+  history (so it works for every machine, job channel or not). Latest, average and highest on each. From 24 hours up,
+  the highest value in each step is shaded behind CPU and memory so short spikes aren't averaged away.
+* **Hover** reads every graph at the same moment; **click** pins it and offers *Look back at what was busy then*.
+  Restarts are marked. **Busiest programs** over the period (CPU and memory).
+* **Live mode** samples the machine every second over the job channel (or WinRM), with the busiest programs updating
+  as you watch. It pauses when the tab is hidden and stops after 5 minutes.
+* **Save** keeps a recording (every point, restarts and busiest programs) with a name and note, in hub.db, so it
+  outlives Prometheus' retention. Open it later, **Compare with now** (today's graphs dashed over it), or download
+  **CSV**. Download CSV also works for the graphs on screen without saving.
+* New: `perf.py`, `web_perf.py`, `/perf-data`, `/perf-live`, `/perf-save`, `/perf-delete`, `/perf-rec.csv`;
+  `step3/tests/test_perf.py` (in CI; it runs the live sampler in PowerShell with stand-in counters). The screenshot rig
+  (`tools/guide-screenshots`) has made-up graphs and live samples.
+* Not yet tried on a real Windows PC: the live sampler (Get-Counter) has only run with stand-in counters.
+
+## Hub 2.59.1 (16 Dec 2026)
+
+**Job channel: "Set it up on the online ones" now says what went wrong.** Before, a machine that couldn't join just never
+appeared, and the activity log could even say "done", because a failed join didn't pass its error back.
+* Each PC first checks it can reach the hub's address. If it can't, the reason is plain: at a site on the VPN, the site's
+  box needs the relay (agent-relay.sh). Sites set up before 2.58.0 don't have it.
+* Under the button, Customer > Agents > Job channel lists the machines that didn't set up at the last try and why (no
+  admin account, can't reach the hub, offline...). When the hub can't be reached, it shows the lines to paste on the
+  site's box to add the relay.
+
+## Hub 2.59.0 (16 Dec 2026)
+
+**Machine > Disk space: what's filling a drive, WinDirStat-style.** A new tab on every Windows machine. Details: INSTALL-GUIDE Part AQ.
+
+* **Scan** lists every folder and file on a drive without changing anything. It runs on the machine as a low-priority
+  SYSTEM task (DiskScan.ps1), so a big file server can take as long as it needs; the hub checks back and keeps the
+  result. It doesn't follow junctions or count OneDrive online-only files. No agent update needed.
+* **A low disk space alert scans the drive by itself** (at most every 6 hours per drive), and the alert's links, email
+  and Overview card get "See what's using the space".
+* **The tab shows:** a treemap coloured by kind of file (click a box to go into it), the folder list with sizes, the 25
+  biggest files (VM disks named after their VM), space by kind of file, and **what grew since the last scan**.
+* **What you can do:** plain advice for the usual space hogs (hibernation file, Recycle Bins, Windows.old, update
+  downloads and temp files, Hyper-V checkpoints, shadow copies, big SQL logs, old backups, Outlook files, Downloads,
+  old profiles, crash dumps). Three new fixes with buttons: **Empty the Recycle Bins** (only items deleted more than 7
+  days ago), **Remove Windows.old** (not in the first 10 days after an upgrade) and **Turn off hibernation** (not on
+  laptops). Personal files are only pointed out.
+* Tests: step3/tests/test_diskspace.py runs the real scanner (pwsh) on a made-up drive.
+
+## Hub 2.58.0 / agent 1.7.0 (16 Dec 2026)
+
+**The job channel: PCs fetch their work from the hub, so the hub needs no passwords and no way in.** Until now the hub
+ran every fix, update and check by signing in to each PC over WinRM with an admin password it kept, using NTLM, which
+Microsoft is phasing out. Now each PC's agent asks the hub for work over HTTPS, the way commercial remote-management
+tools work. Details and security notes: docs/job-channel.md. Set-up: INSTALL-GUIDE Part AP.
+
+* **Every fix works unchanged.** The hub sends the same PowerShell it used to run over WinRM. A job starts within about a
+  second (the agent's question waits at the hub until there's work).
+* **Safe by design.** The agent only talks to the real hub (its certificate is pinned), only runs jobs signed with the
+  hub's own key and meant for that computer, never runs a job twice, and stops a job that runs too long. New agents
+  wait for your approval. Each agent can be revoked.
+* **Customer > Agents > Job channel:** who is online, approve/revoke, set it up on all online machines in one click, the
+  line to run on a PC by hand, and how the hub runs things for that customer: *auto* (the job channel when the agent
+  is online, else WinRM), *job channel only* (no WinRM, no passwords; a button closes the hub's WinRM way in on every
+  PC, and the start-up policy won't open it again), or *WinRM only*.
+* **Sites behind the VPN:** `site/agent-relay.sh` on the site's box passes the PCs' connections to the hub unchanged.
+  New sites get it from Add a customer.
+* **Agent 1.7.0:** TITT-Agent.ps1 (task "TITT job agent"). `Install-Monitoring.ps1` takes `-HubUrl -HubPin -Customer
+  -EnrollToken` once, and keeps the job agent up to date after that. Uninstall removes it too.
+* Tested end to end: the real hub over HTTPS with the real agent (23 checks, including a forged job, a job for another
+  PC, a replayed job, a wrong certificate and a revoked agent), on Linux and on a real Windows machine in both Windows
+  PowerShell 5.1 and PowerShell 7.
+* **Windows checks in CI (windows-checks):** every pull request now also runs on a throw-away Windows machine. All agent
+  scripts must parse in Windows PowerShell 5.1, the job channel test runs there, and `Install-Monitoring.ps1` is
+  installed for real and checked: windows_exporter running, firewall rules, the SYSTEM tasks finishing cleanly, every
+  textfile accepted, and "close WinRM" staying closed when the start-up policy runs the install again.
+
+## Hub 2.57.0 (16 Dec 2026)
+
+Changes under the hood that make the hub sturdier and easier to change. Pages look the same, apart from one new card.
+
+* **New: Settings > Hub upkeep > Off-hub safety.** Two things that protect you if the hub's own Proxmox host dies:
+  * *Outside watch:* paste a free healthchecks.io ping address. The self-check pings it every 5 minutes, and
+    healthchecks.io emails you when the pings stop. Before, this was only possible by editing config.env.
+  * *Backup copy on another machine:* type a second Proxmox host, a NAS with SSH or any Linux box and a folder, and
+    paste the lines the page shows into that machine's shell. Each night's backup is then sent there over SSH. The
+    hub's key can only save backups into that one folder (newest 30 kept) and can't run anything else. This works
+    in an unprivileged container, which can't mount a NAS share for BACKUP_COPY_DIR.
+  * The set-up checklist has two new to-dos for them.
+* **Settings are now kept in one database (STATE_DIR/hub.db, SQLite).** The hub used to keep about 40 small JSON files
+  and three logs. Two saves at the same moment could lose one of them, and a crash at the wrong moment could leave
+  a log line half-written, which stopped the alert history pages working. Now every save is all-or-nothing, changes
+  made at the same time by the page and a scheduled job both stick, and alert history is read by time instead of
+  reading the whole log. The first time the new version runs, it copies the old files in by itself. The old files
+  are left where they were and no longer used (if you ever go back to 2.56, it finds your settings as they were at
+  the upgrade). The nightly backup includes a consistent copy of the database. Settings > Hub health > Run health
+  test checks the database.
+* **Safer writes for the files that stay files** (status files written by the root jobs, remote.json): each save
+  writes a new file and swaps it in, so a power cut leaves the old or the new file, never an empty one.
+* **The web page's code is split by page.** The 4,400-line investigate_web.py is now web_core, web_overview,
+  web_today, web_machine, web_customer, web_actions, web_settings and web_handler. Nothing on screen changes.
+* **Tidy-up:** the 14 systemd unit files that 2.23.0 replaced with monitoring-hub are no longer shipped, and the
+  upgrade deletes the old copies. The guides' leftover `systemctl restart alert-assistant investigate-web` commands
+  now say `systemctl restart monitoring-hub`. step3/INSTALL-GUIDE.md and step3/CHANGELOG.md are gone from the
+  repository (the release still puts both in the bundle).
+
+**To install:** Settings > Hub upkeep > Update now (or upload hub-2.57.0.tar.gz). Then set up Off-hub safety.
+
+## Hub 2.56.4 / app 1.3.0 (15 Dec 2026)
+
+A design pass over every page (Today, Overview, Machines, each machine tab, each Customer tab, Ask and Settings),
+checked on a computer, a phone and in dark mode. Nothing about what the hub does has changed.
+
+* **Status colours are readable and match the emails.** Green, amber and red text (badges such as "warning" and
+  "healthy", and the big numbers on the summary tiles) used the bright status colours, which were hard to read on
+  their pale backgrounds. They now use the same darker shades the alert emails already use. Dark mode is unchanged.
+* **One button style.** Buttons and button-style links were three different heights and two different greys. They
+  are now one size, and every "Save" is the dark main button (some were grey). The red buttons (Restart, Uninstall)
+  are a slightly deeper red so the white text is easier to read.
+* **"off" looks off.** Optional things that are switched off (Phone alerts, Zammad, a patch night, a machine
+  switched off on purpose) showed a teal badge that looked like "on". They are grey now. Things you should switch on
+  (Email, two-factor, HTTPS) stay amber.
+* **Card titles match.** The cards on a machine's Fix it tab, Customer > Documentation and Settings > Technical
+  queries had smaller titles in a different font from every other card.
+* **Customer names, not short codes.** Overview's alert list, the "Open ..." link on each customer tile and the
+  Machines page headings showed "bwl" or "home" instead of the customer's name.
+* **Ask:** the example questions named BWL machines on every hub. They now use your own customers and machines.
+* **TITT for Android 1.3.0: Overview machine cards redone.** CPU, Memory, Pagefile and Disk used to be listed
+  one word per line. They now show as bars, with the figure next to each one, as on the web page. The machine's name is
+  the card title (tap the card to open it), with its status badge beside it. The tags (site, updates, uptime ...)
+  are rounded badges that wrap neatly. Remote / Live check / Fix it / Activity are smaller buttons, so they fit on one
+  line. The hub sends the new layout, so update the hub as well as the app (older apps leave the bars out).
+* **"Switched off on purpose" for PCs and laptops, one tap away.** Until now it was only on a machine's own page.
+  Each PC and laptop card on Overview now has a grey "off on purpose?" badge, or "switched off on purpose" once
+  it's set. An offline machine's "offline" badge does the same. Tapping it opens just that setting. The app gets the
+  badge on its Overview cards, and a "Switched off on purpose" row under "More on this machine" on the machine screen.
+* **App colours in dark mode.** Badges and status colours were the light-mode ones in dark mode: pale boxes with
+  dark text. Every status colour (badges, tiles, notices, errors, Today's numbers, the TV dashboard) now uses the
+  matching dark-mode shade, the same rule as the web pages.
+* **Small fixes:** a machine's Power use card no longer shows empty brackets when the reading method isn't known;
+  the Power tile no longer sits alone on a second row; "Open / Fix / Ignore" links under an alert no longer break
+  mid-word on a phone; "PC / laptop" on the Machines page stays on one line; the Email and Zammad settings forms
+  have the same label spacing as the other forms.
+
+## Hub 2.56.3 (15 Dec 2026)
+
+* **Machines not monitored yet: computers with the same address are flagged, not all called "switched on".** At BWL
+  BWL-LT01, BWL-DT02, BWL-TBL01 and BWL-LT02 all showed 192.168.60.201 and "remote management works", because
+  their DNS records still hold an old VPN dial-in address that each had in turn. The hub probed that one address
+  once for all of them. Now, when DNS gives several AD computers the same address, each row says so ("same address
+  as ..."), explains the records are out of date, and the "Not monitored" email says the same.
+  Deploy agent is still offered: it checks the computer's name first, so it installs only on the one really there
+  and otherwise says who is. Automatic deploy skips these rows. DNS scavenging on the DCs clears old records.
+
 ## Hub 2.56.2 (15 Dec 2026)
 
 * **Group Policies made by the hub (Wi-Fi laptop policy, onboarding's agent policy) now work from any domain

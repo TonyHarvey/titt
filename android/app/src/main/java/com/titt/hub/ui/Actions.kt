@@ -85,7 +85,7 @@ fun FixDialog(req: FixRequest, onDismiss: () -> Unit, onDone: (String, Boolean) 
                 }) { Text("Show what it runs") }
                 else Text(script!!, style = MonoStyle, modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())
                     .horizontalScroll(rememberScrollState()))
-                if (err != null) Text(err!!, color = Titt.Bad, style = MaterialTheme.typography.bodyMedium)
+                if (err != null) Text(err!!, color = toneColors(Tone.Bad).first, style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = {
@@ -129,7 +129,7 @@ fun IgnoreDialog(labels: Map<String, String>, onDismiss: () -> Unit, onDone: (St
                     DURATIONS.forEach { (h, name) -> FilterChip(selected = hours == h, onClick = { hours = h }, label = { Text(name) }) }
                 }
                 TittTextField(comment, { comment = it }, label = { Text("Why (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (err != null) Text(err!!, color = Titt.Bad)
+                if (err != null) Text(err!!, color = toneColors(Tone.Bad).first)
             }
         },
         confirmButton = {

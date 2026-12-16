@@ -23,8 +23,13 @@ What it does:
 Nothing here ever raises into the alert path: every public function logs and returns None on failure.
 """
 import base64
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows (only the CI test runs the hub there); the hub itself runs on Linux
+    fcntl = None
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -69,8 +74,7 @@ class ZammadError(Exception):
 # ------------------------------------------------------------------ settings
 def conf():
     try:
-        with open(FILE) as f:
-            d = json.load(f)
+        d = store.read(FILE)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -87,11 +91,7 @@ def enabled(c=None):
 
 
 def _write(path, d, secret):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if secret else 0o640)
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f, indent=1, default=str)
-    os.replace(path + ".tmp", path)
+    store.save(path, d, mode=0o600 if secret else 0o640, indent=1, default=str)
 
 
 def ticket_url(tid, c=None):
@@ -111,17 +111,18 @@ def _locked():
     with _LOCK:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(LOCKF, "a") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            if fcntl:
+                fcntl.flock(lf, fcntl.LOCK_EX)
             try:
                 yield
             finally:
-                fcntl.flock(lf, fcntl.LOCK_UN)
+                if fcntl:
+                    fcntl.flock(lf, fcntl.LOCK_UN)
 
 
 def state():
     try:
-        with open(STATE) as f:
-            d = json.load(f)
+        d = store.read(STATE)
         if isinstance(d, dict):
             for k, v in (("open", {}), ("recent", []), ("queue", []), ("ids", {}), ("reports", [])):
                 d.setdefault(k, v)
@@ -804,6 +805,24 @@ def machine_tickets(cust, inst):
     return sorted(out, key=lambda r: (r[3] in ("closed", "merged", "removed"), -r[4]))
 
 
+def note_for_machine(cust, inst, text):
+    """Add an internal note to the machine's open hub tickets (hub 2.62.0: the log check after a fix). Never raises."""
+    try:
+        c = conf()
+        if not enabled(c):
+            return 0
+        host = (inst or "").split(":")[0].upper()
+        n = 0
+        for e in list(state()["open"].values()):
+            if e.get("customer") == cust and (e.get("instance") or "").split(":")[0].upper() == host and e.get("state") != "cleared":
+                _note(e["id"], f"<p>{_esc(text)}</p>", c, internal=True)
+                n += 1
+        return n
+    except Exception:
+        log.exception("Zammad note for %s/%s failed", cust, inst)
+        return 0
+
+
 def machine_line(cust, inst, esc):
     """The Tickets line under the machine page header ('' when Zammad isn't set up)."""
     try:
@@ -863,10 +882,7 @@ def action(form, user):
     op = form.get("op", "save")
     cur = conf()
     if op == "forget":
-        try:
-            os.remove(FILE)
-        except OSError:
-            pass
+        store.delete(FILE)
         _audit(user, "removed")
         return "Zammad link removed. Tickets already in Zammad stay there."
     if op == "test":
@@ -943,7 +959,7 @@ def card(csrf, esc, customers, label=lambda c: c):
     hid = f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=back value=hub>"
     on = enabled(c)
     badge = ("<span class='badge ok'>on</span>" if on else
-             "<span class='badge warn'>paused</span>" if configured(c) else "<span class=badge>off</span>")
+             "<span class='badge warn'>paused</span>" if configured(c) else "<span class='badge mute'>off</span>")
     sev = set(c.get("severities") or ["critical"])
     status = ""
     if configured(c):
@@ -995,12 +1011,12 @@ def card(csrf, esc, customers, label=lambda c: c):
     return f"""<div class=card id=zammad><h2>Zammad help desk</h2>{status}
 <details{' open' if not configured(c) else ''}><summary><b>Settings</b></summary>
 <form method=post action=/actions/zammad>{hid}<input type=hidden name=op value=save>
-<label>Zammad address<br><input name=url value="{esc(c.get('url', ''))}" style="width:100%" placeholder="http://192.168.70.221"></label>
-<label>Access token <span class=muted>({tok_note})</span><br><input type=password name=token value="" style="width:100%" autocomplete=new-password></label>
+<label class=blk>Zammad address<br><input name=url value="{esc(c.get('url', ''))}" style="width:100%" placeholder="http://192.168.70.221"></label>
+<label class=blk>Access token <span class=muted>({tok_note})</span><br><input type=password name=token value="" style="width:100%" autocomplete=new-password></label>
 <p><label style='display:inline'><input type=checkbox name=verify{' checked' if c.get('verify', True) else ''}> Check the certificate (untick for an internal https address with its own certificate)</label></p>
-<label>Group the tickets go in<br><input name=group value="{esc(c.get('group', 'Users'))}"></label>
+<label class=blk>Group the tickets go in<br><input name=group value="{esc(c.get('group', 'Users'))}"></label>
 <p>Open tickets for: {sevs} <span class=muted>(info alerts, reminders, machines switched off on purpose and ignored alerts never make one)</span></p>
-<label>When the alert clears<br><select name=close>{modes}</select></label>
+<label class=blk>When the alert clears<br><select name=close>{modes}</select></label>
 <p><label style='display:inline'><input type=checkbox name=staff{' checked' if c.get('staff', True) else ''}> Staff "Report a PC problem" opens a ticket too (with the Live check attached)</label><br>
 <label style='display:inline'><input type=checkbox name=enabled{' checked' if c.get('enabled', True) else ''}> Open tickets</label></p>
 <details{' open' if configured(c) and not c.get('orgs') else ''}><summary class=muted>Organisations: which Zammad organisation each customer's tickets go under (empty = same name as the customer, made in Zammad if missing)</summary>

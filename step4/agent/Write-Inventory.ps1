@@ -4,7 +4,7 @@
 #>
 param([string]$OutDir = "C:\ProgramData\monitoring\textfile")
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.6.2"
+$AgentVersion = "1.8.0"
 $lines = New-Object System.Collections.Generic.List[string]
 
 function Esc([string]$s) {

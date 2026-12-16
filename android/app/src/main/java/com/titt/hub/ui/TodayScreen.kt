@@ -152,8 +152,9 @@ private fun NeedRow(n: Int, x: JsonObject, openMachine: (String, String) -> Unit
     val labels = x.obj("labels").toStringMap()
     val target = labels["customer"]?.let { c -> labels["instance"]?.let { c to it } } ?: machineFromLink(x.str("link"))
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Box(Modifier.size(26.dp).background(if (bad) Titt.BadBg else Titt.WarnBg, CircleShape), contentAlignment = Alignment.Center) {
-            Text(n.toString(), color = if (bad) Titt.Bad else Titt.Warn, style = MaterialTheme.typography.titleSmall)
+        val (fg, bg) = toneColors(if (bad) Tone.Bad else Tone.Warn)
+        Box(Modifier.size(26.dp).background(bg, CircleShape), contentAlignment = Alignment.Center) {
+            Text(n.toString(), color = fg, style = MaterialTheme.typography.titleSmall)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(x.str("title"), style = MaterialTheme.typography.titleMedium)

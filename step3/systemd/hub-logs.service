@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitoring hub: set up Grafana and Loki (logs and dashboards)
+[Service]
+Environment=TZ=Europe/London
+Type=oneshot
+User=root
+Environment=STATE_DIR=/var/lib/alert-assistant
+WorkingDirectory=/opt/alert-assistant/app
+ExecStart=/opt/alert-assistant/venv/bin/python logs_setup.py
+TimeoutStartSec=40min

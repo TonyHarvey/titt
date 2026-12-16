@@ -62,7 +62,19 @@ Network alerts come with network_snapshot instead: internet tests per office
 over a site-to-site VPN), and DrayTek routers read over SNMP (WAN ports, traffic
 in Mbit/s, errors, drops). Give DrayTek web UI menu paths (e.g. Online Status,
 WAN >> Internet Access, VPN and Remote Access >> Connection Management,
-System Maintenance >> Syslog). Riverside's router is on 5G behind carrier NAT."""
+System Maintenance >> Syslog). Riverside's router is on 5G behind carrier NAT.
+Log lines: recent_log_lines (if present) are the machine's own event log / journal lines from just before the alert,
+grouped with a count ("times"). Names, addresses and secrets were replaced with [user], [ip] and so on, and sign-in
+events are counts only (security_event_counts). Use them to find the real cause and quote the provider and event id
+(e.g. "Service Control Manager 7031"), but say so when they look unrelated to the alert. Alerts whose name starts with
+"Log" were raised from a pattern in these log lines."""
+
+
+def _start_ts(alert):
+    try:
+        return datetime.fromisoformat(alert.get("startsAt", "").replace("Z", "+00:00")).timestamp() + 60
+    except ValueError:
+        return time.time()
 
 
 def fallback_advice(alert):
@@ -93,6 +105,14 @@ def analyse(alert):
             payload["last_hour_detail"] = {k: v for k, v in last.items() if not k.startswith("_")}
     except Exception as e:  # snapshot is a bonus; carry on without it
         log.warning("snapshot failed: %s", e)
+    try:   # hub 2.62.0: the machine's own log lines from just before (cleaned; off on the Logs card = never)
+        if labels.get("customer") and labels.get("instance") and not is_network_alert(labels):
+            import log_insight
+            ll = log_insight.ai_lines(labels["customer"], labels["instance"], _start_ts(alert))
+            if ll:
+                payload["recent_log_lines"] = ll
+    except Exception as e:
+        log.warning("log lines failed: %s", e)
     try:
         from fixes import alert_extras, for_alert
         fx = for_alert(labels)
@@ -208,6 +228,14 @@ def render(alert, adv, repeat):
             tag = f" ({n}x in 30 days)"
     except Exception:
         log.exception("repeat count failed")
+    logh, logt = "", ""
+    try:   # hub 2.62.0: what the machine's own log said just before (Logs and dashboards on)
+        if lab.get("customer") and lab.get("instance") and not is_network_alert(lab):
+            import log_insight
+            from fixes import HUB_URL
+            logh, logt = log_insight.email_block(lab["customer"], lab["instance"], esc, _start_ts(alert), HUB_URL)
+    except Exception:
+        log.exception("log lines for the email failed")
     html = f"""<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px">
 <div style="border-left:6px solid {colour};padding:8px 14px;background:#f9fafb">
 <div style="font-size:12px;color:#667085">{esc(lab.get('customer'))} · {esc(lab.get('instance'))} · {esc(lab.get('alertname'))}{esc(tag)}</div>
@@ -217,13 +245,13 @@ def render(alert, adv, repeat):
 <h3>Likely causes</h3>{ul(adv.likely_causes)}
 <h3>Fix now</h3>{ul(adv.fix_now)}
 <h3>Prevent it happening again</h3>{ul(adv.prevent)}
-<p style="color:#667085;font-size:13px"><b>Check first:</b> {esc(adv.caveats)}</p>{bh}
+<p style="color:#667085;font-size:13px"><b>Check first:</b> {esc(adv.caveats)}</p>{logh}{bh}
 <p style="color:#98a2b3;font-size:11px">{esc(started_text(alert))}. AI-generated advice: review before acting.</p></div>"""
     text = (again_t + f"{adv.headline}\nUrgency: {adv.urgency}\n\n{adv.what_is_happening}\n\nLikely causes:\n"
             + "\n".join("- " + c for c in adv.likely_causes)
             + "\n\nFix now:\n" + "\n".join("- " + c for c in adv.fix_now)
             + "\n\nPrevent:\n" + "\n".join("- " + c for c in adv.prevent)
-            + f"\n\nCheck first: {adv.caveats}\n\n{bt}")
+            + f"\n\nCheck first: {adv.caveats}\n\n{logt}{bt}")
     subject = f"[{lab.get('severity', 'alert').upper()}] {lab.get('customer', '')} · {adv.headline}{tag}"
     return subject, html, text
 
@@ -340,6 +368,12 @@ def handle(payload):
                     log.info("auto-heal %s on %s: %s", htitle, lab.get("instance"), hres[:200])
             except Exception:
                 log.exception("auto-heal failed")
+            try:   # hub 2.59.0: low disk space -> scan the drive now (read-only), so "what's using the space" is ready
+                import diskspace
+                if diskspace.auto_scan(lab):
+                    log.info("disk scan started for %s %s", lab.get("instance"), lab.get("volume"))
+            except Exception:
+                log.exception("automatic disk scan failed")
             tk = _ticket(alert, healed)
             adv, repeat = analyse(alert)
             if tk and tk.get("did") == "opened":

@@ -6,6 +6,8 @@ The password never goes into the audit log, emails, the preview or any file on t
 it is only inside a one-off SYSTEM scheduled task's encoded command, which is deleted straight after."""
 import base64
 import json
+import safefile
+import store
 import os
 import re
 import time
@@ -38,20 +40,14 @@ MSI_FALLBACK = r"""if (-not (Test-Path $exe)) {
 
 def _load():
     try:
-        with open(STATE) as f:
-            return json.load(f)
+        return store.read(STATE)
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
     os.makedirs(A.STATE_DIR, exist_ok=True)
-    tmp = STATE + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, STATE)
+    store.save(STATE, d, mode=0o600)
 
 
 def settings(customer):

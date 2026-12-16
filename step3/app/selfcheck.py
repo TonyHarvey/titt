@@ -6,11 +6,13 @@ the VPN link and data from each customer, and whether Alertmanager could deliver
 its notifications. Problems are emailed DIRECTLY over SMTP (not via Alertmanager,
 which may be the thing that's broken), once when they start and once when fixed.
 
-Optional: set HEARTBEAT_URL in config.env to a free healthchecks.io check. The hub
-pings it every 5 minutes; if the whole hub dies (power, Proxmox), the pings stop
-and healthchecks.io emails you.
+Optional: a free healthchecks.io check (Settings > Hub upkeep > Off-hub safety, or
+HEARTBEAT_URL in config.env). The hub pings it every 5 minutes; if the whole hub dies
+(power, Proxmox), the pings stop and healthchecks.io emails you.
 """
 import json
+import safefile
+import store
 import logging
 import os
 import re
@@ -30,7 +32,6 @@ AM_URL = os.environ.get("AM_URL", "http://127.0.0.1:9093")
 HEARTBEAT_URL = os.environ.get("HEARTBEAT_URL", "").strip()
 WG_CONF = os.environ.get("WG_CONF", "/etc/wireguard/wg0.conf")
 FAILS_BEFORE_EMAIL = 2            # two runs in a row (~10 minutes) before emailing
-TIMERS = ["weekly-report", "vuln-watch", "patch-night", "monthly-report", "hub-backup", "watchers"]
 
 
 def _http_ok(url, auth=None, ok=(200,)):
@@ -90,7 +91,15 @@ def run_checks(state):
     check("Alertmanager", _http_ok(f"{AM_URL}/-/healthy"), "systemctl status alertmanager")
     check("AI alert assistant", _http_ok("http://127.0.0.1:5001/metrics"), "systemctl status monitoring-hub")
     check("Hub web page", _http_ok("http://127.0.0.1:8080/", ok=(200, 301, 303, 308, 401)), "systemctl status monitoring-hub")
-    for path in ("/", "/var/lib/prometheus"):
+    try:   # hub 2.62.0: only when logs and dashboards are switched on
+        import logs
+        if logs.on():
+            check("Loki (logs)", _http_ok(f"{logs.LOKI}/ready"), "systemctl status hub-loki; journalctl -u hub-loki -n 50")
+            check("Grafana (dashboards)", _http_ok(f"http://{logs.GRAFANA_HOST}:{logs.GRAFANA_PORT}/api/health"),
+                  "systemctl status hub-grafana; journalctl -u hub-grafana -n 50")
+    except Exception as e:
+        check("Logs and dashboards", False, f"couldn't check: {e}")
+    for path in ("/", "/var/lib/prometheus", "/var/lib/hub-logs"):
         if os.path.exists(path):
             u = shutil.disk_usage(path)
             pct = 100 * u.used / u.total
@@ -135,8 +144,7 @@ def run_checks(state):
     # hub 2.23.0: regular jobs run inside monitoring-hub.service (hub_main.py); root jobs are still systemd units
     sched = {}
     try:
-        with open(os.path.join(STATE_DIR, "scheduler.json")) as f:
-            sched = json.load(f)
+        sched = store.read(os.path.join(STATE_DIR, "scheduler.json"))
     except (OSError, ValueError):
         pass
     in_hub = subprocess.run(["systemctl", "is-enabled", "monitoring-hub.service"], capture_output=True, text=True).stdout.strip() == "enabled"
@@ -147,7 +155,7 @@ def run_checks(state):
             if not name.startswith("_") and j.get("ok") is False:
                 check(f"Scheduled job {name}", False,
                       f"last run failed ({j.get('error', '')[:120]}): /var/lib/alert-assistant/scheduler-logs/{name}.log")
-    for t in (["hub-backup"] if in_hub else TIMERS):
+    for t in ("hub-backup",):     # the other jobs run inside monitoring-hub (hub 2.23.0) and are checked above
         r = subprocess.run(["systemctl", "is-failed", f"{t}.service"], capture_output=True, text=True)
         if r.stdout.strip() == "failed":
             check(f"Scheduled job {t}", False, f"last run failed: journalctl -u {t} -n 50")
@@ -156,8 +164,7 @@ def run_checks(state):
 
 def main():
     try:
-        with open(STATE) as f:
-            state = json.load(f)
+        state = store.read(STATE)
     except (OSError, ValueError):
         state = {}
     checks = run_checks(state)
@@ -200,28 +207,41 @@ def main():
             log.exception("couldn't email self-check result")
             emailed -= set(new_bad)   # try again next run
     state.update(streak=streak, emailed=sorted(emailed), checks=checks, time=time.time())
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(STATE + ".tmp", "w") as f:
-        json.dump(state, f, indent=1)
-    os.chmod(STATE + ".tmp", 0o644)
-    os.replace(STATE + ".tmp", STATE)
-    if HEARTBEAT_URL:
+    url = HEARTBEAT_URL
+    try:       # hub 2.57.0: the address can be set on Settings > Hub upkeep > Off-hub safety
+        import offsite
+        url = offsite.heartbeat_url()
+    except Exception:
+        log.exception("couldn't read the outside-watch setting")
+    if url:
         bad = [n for n, c in checks.items() if not c["ok"]]
         try:
-            requests.post(HEARTBEAT_URL + ("/fail" if bad else ""), data="\n".join(bad)[:9000], timeout=10)
-        except requests.RequestException:
+            requests.post(url.rstrip("/") + ("/fail" if bad else ""), data="\n".join(bad)[:9000], timeout=10).raise_for_status()
+            state["heartbeat"] = {"at": time.time(), "ok": True}
+        except requests.RequestException as e:
             log.warning("heartbeat ping failed")
+            state["heartbeat"] = {"at": time.time(), "ok": False, "error": type(e).__name__ + ": " + str(e)[:160]}
+    else:
+        state.pop("heartbeat", None)
+    store.save(STATE, state, mode=0o644, indent=1)
     return checks
 
 
 def status():
     """For the web page: latest results, or None."""
     try:
-        with open(STATE) as f:
-            s = json.load(f)
+        s = store.read(STATE)
         return s.get("checks", {}), s.get("time", 0)
     except (OSError, ValueError):
         return None
+
+
+def heartbeat():
+    """The last outside-watch ping: {at, ok, error} or {}."""
+    try:
+        return store.read(STATE).get("heartbeat") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 if __name__ == "__main__":

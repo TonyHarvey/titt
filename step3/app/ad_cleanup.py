@@ -17,6 +17,8 @@ Safety, enforced again on the DC at the moment of the change:
     their BitLocker recovery keys and LAPS passwords are saved on the hub first (chmod 600)
 Users are only ever disabled, never deleted. Every change writes the reason into the object's Description."""
 import json
+import safefile
+import store
 import os
 import re
 import time
@@ -35,18 +37,13 @@ NAME_RE = re.compile(r"^[\w.\-$ ]{1,104}$")
 
 def _load():
     try:
-        with open(STATE) as f:
-            return json.load(f)
+        return store.read(STATE)
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(tmp, STATE)
+    store.save(STATE, d, indent=1)
 
 
 def conf(customer):
@@ -350,8 +347,7 @@ if __name__ == "__main__":
     import logging
     import sys
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    with open(A.CONF_FILE) as f:
-        custs = list(json.load(f))
+    custs = list(store.read(A.CONF_FILE))
     failed = False
     for cust in sys.argv[1:] or custs:
         try:

@@ -437,8 +437,44 @@ def unignore(W, d, who):
     return {"ok": True, "message": "No longer ignored."}
 
 
+def _perf_target(W, c, i):
+    if (c, i) not in set(W.machines()):
+        raise ApiError("Unknown machine.", 404)
+    return c, i
+
+
+def perf_data(W, q, h):
+    """Machine > Performance for the app (hub 2.63.0): the same data as the web page's /perf-data, or a saved recording."""
+    import perf
+    c, i = _perf_target(W, q.get("c", ""), q.get("i", ""))
+    if q.get("rec"):
+        rec = perf.get_recording(q["rec"])
+        if not rec or (rec.get("customer"), rec.get("machine")) != (c, i):
+            raise ApiError("Recording not found.", 404)
+        return dict(rec, live=False, range="rec")
+    r = q.get("r", "1h")
+    d = perf.history(c, i, r, live=(r == "live"))
+    d["recordings"] = perf.recordings(c, i)
+    return d
+
+
+def perf_live(W, d, who):
+    """One batch of one-second samples from the machine (the web page's /perf-live)."""
+    import actions as A
+    import perf
+    c, i = _perf_target(W, _str(d, "c", 60), _str(d, "i", 120))
+    try:
+        return perf.live(c, i)
+    except A.ActionError as e:
+        return {"error": str(e)[:400]}
+    except Exception as e:
+        return {"error": f"Couldn't sample the machine: {str(e)[:300]}"}
+
+
 GETS = {PREFIX + "/me": me, PREFIX + "/today": today, PREFIX + "/alerts": alerts, PREFIX + "/machines": machines,
         PREFIX + "/machine": machine, PREFIX + "/fixes": fix_catalogue, PREFIX + "/fix/preview": fix_preview,
-        PREFIX + "/ignored": ignored, PREFIX + "/activity": activity, PREFIX + "/events": events}
+        PREFIX + "/ignored": ignored, PREFIX + "/activity": activity, PREFIX + "/events": events,
+        PREFIX + "/perf": perf_data}
 POSTS = {PREFIX + "/fix": run_fix, PREFIX + "/restart": restart, PREFIX + "/cancel-restart": cancel_restart,
-         PREFIX + "/update": update, PREFIX + "/ignore": ignore, PREFIX + "/unignore": unignore}
+         PREFIX + "/update": update, PREFIX + "/ignore": ignore, PREFIX + "/unignore": unignore,
+         PREFIX + "/perf/live": perf_live}

@@ -10,6 +10,8 @@ office routers' MAC addresses. The one manual step: add each laptop as a WireGua
 main DrayTek, with the public key and address the hub shows."""
 import ipaddress
 import json
+import safefile
+import store
 import os
 import re
 import time
@@ -30,19 +32,13 @@ DEFAULTS = {"endpoint": "203.0.113.50", "port": 51820, "network": "192.168.60.0/
 # ------------------------------------------------------------------ state
 def _load():
     try:
-        with open(STATE) as f:
-            return json.load(f)
+        return store.read(STATE)
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
-    os.makedirs(A.STATE_DIR, exist_ok=True)
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, STATE)
+    store.save(STATE, d, mode=0o600, indent=1)
 
 
 def _cust(d, customer):

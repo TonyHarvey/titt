@@ -120,6 +120,7 @@ private fun TvApp() {
             openTab = openTab,
             download = { h -> scope.launch { com.titt.hub.ui.Router.downloadAndOpen(ctx, h) } },
             external = { h -> try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(h))) } catch (_: Exception) { } },
+            openPerf = { c, m -> nav.navigate("perf/${Uri.encode(c)}/${Uri.encode(m)}") },
         )
     }
     val entry by nav.currentBackStackEntryAsState()
@@ -155,6 +156,9 @@ private fun TvApp() {
                     }
                     composable("machine/{c}/{m}", arguments = listOf(navArgument("c") { type = NavType.StringType }, navArgument("m") { type = NavType.StringType })) { e ->
                         MachineScreen(e.arguments?.getString("c") ?: "", e.arguments?.getString("m") ?: "") { nav.popBackStack() }
+                    }
+                    composable("perf/{c}/{m}", arguments = listOf(navArgument("c") { type = NavType.StringType }, navArgument("m") { type = NavType.StringType })) { e ->
+                        com.titt.hub.ui.PerfScreen(e.arguments?.getString("c") ?: "", e.arguments?.getString("m") ?: "") { nav.popBackStack() }
                     }
                 }
             }
@@ -194,6 +198,7 @@ private fun App(pending: Pair<String, String>?, consumed: () -> Unit) {
             openTab = { t -> nav.navigate(t) { popUpTo("today") { saveState = true }; launchSingleTop = true; restoreState = true } },
             download = { h -> scope.launch { com.titt.hub.ui.Router.downloadAndOpen(ctx, h) } },
             external = { h -> try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(h))) } catch (_: Exception) { } },
+            openPerf = { c, m -> nav.navigate("perf/${Uri.encode(c)}/${Uri.encode(m)}") },
         )
     }
     LaunchedEffect(pending) {
@@ -228,6 +233,9 @@ private fun App(pending: Pair<String, String>?, consumed: () -> Unit) {
                 }
                 composable("machine/{c}/{m}", arguments = listOf(navArgument("c") { type = NavType.StringType }, navArgument("m") { type = NavType.StringType })) { e ->
                     MachineScreen(e.arguments?.getString("c") ?: "", e.arguments?.getString("m") ?: "") { nav.popBackStack() }
+                }
+                composable("perf/{c}/{m}", arguments = listOf(navArgument("c") { type = NavType.StringType }, navArgument("m") { type = NavType.StringType })) { e ->
+                    com.titt.hub.ui.PerfScreen(e.arguments?.getString("c") ?: "", e.arguments?.getString("m") ?: "") { nav.popBackStack() }
                 }
             }
         }

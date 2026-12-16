@@ -18,7 +18,13 @@ param(
   [string]$MsiPath = "",          # optional path to the MSI; default: next to this script, else downloaded
   [string]$Version = "0.32.2",
   [switch]$Force,                 # reinstall even if this version is already installed
-  [switch]$EnableRemoteUpdates    # allow the hub to run updates/restarts via WinRM (from PrometheusIP only)
+  [switch]$EnableRemoteUpdates,   # allow the hub to run updates/restarts via WinRM (from PrometheusIP only)
+  # job channel (agent 1.7.0): the PC fetches signed jobs from the hub over HTTPS instead of the hub using WinRM.
+  # Customer > Agents > Job channel on the hub shows these. Once joined, later runs keep the agent up to date without them.
+  [string]$HubUrl = "",
+  [string]$HubPin = "",
+  [string]$Customer = "",
+  [string]$EnrollToken = ""
 )
 $ErrorActionPreference = "Stop"
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -110,7 +116,9 @@ New-NetFirewallRule -DisplayName "windows_exporter (monitoring)" -Direction Inbo
 
 # ---- remote updates via WinRM (optional) ---------------------------------
 Copy-Item -Force "$PSScriptRoot\Invoke-UpdateJob.ps1" "$base\Invoke-UpdateJob.ps1"
-if ($EnableRemoteUpdates) {
+if ($EnableRemoteUpdates -and (Test-Path "$base\winrm-closed.txt")) {
+  Write-Host "WinRM for the hub stays closed: this PC uses the job channel only ($base\winrm-closed.txt)"
+} elseif ($EnableRemoteUpdates) {
   Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
   Get-NetFirewallRule -DisplayName "WinRM from monitoring*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   New-NetFirewallRule -DisplayName "WinRM from monitoring server" -Direction Inbound -Protocol TCP `
@@ -118,6 +126,18 @@ if ($EnableRemoteUpdates) {
   # the built-in WinRM rules allow any address; restrict them
   Get-NetFirewallRule -Name "WINRM-HTTP-In-TCP*" -ErrorAction SilentlyContinue | Set-NetFirewallRule -Enabled False
   Write-Host "WinRM enabled for $PrometheusIP only"
+}
+
+# ---- job channel (agent 1.7.0) ---------------------------------------------------
+if (Test-Path "$PSScriptRoot\TITT-Agent.ps1") {
+  $joined = Test-Path "$base\agent\agent.json"
+  if ($joined -or ($HubUrl -and $HubPin -and $Customer -and $EnrollToken)) {
+    try {
+      $ja = @{ Install = $true }
+      if ($HubUrl) { $ja.HubUrl = $HubUrl; $ja.HubPin = $HubPin; $ja.Customer = $Customer; $ja.EnrollToken = $EnrollToken }
+      & "$PSScriptRoot\TITT-Agent.ps1" @ja | Write-Host
+    } catch { Write-Warning "Job channel: $_" }
+  }
 }
 
 # ---- nightly inventory task -------------------------------------------------

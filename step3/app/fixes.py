@@ -9,6 +9,8 @@ import base64
 import hashlib
 import hmac
 import json
+import safefile
+import store
 import os
 import re
 import secrets
@@ -334,26 +336,20 @@ FRESH_STORE = os.path.join(os.environ.get("STATE_DIR", "/var/lib/alert-assistant
 def fresh_since(customer, machine):
     """Epoch time of the machine's last 'Start fresh', or None (hub 2.45.0)."""
     try:
-        with open(FRESH_STORE) as f:
-            return json.load(f).get(f"{customer}|{machine}")
+        return store.read(FRESH_STORE).get(f"{customer}|{machine}")
     except (OSError, ValueError):
         return None
 
 
 def _fresh_record(customer, machine, on):
-    try:
-        with open(FRESH_STORE) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
     k = f"{customer}|{machine}"
-    if on:
-        d[k] = time.time()
-    else:
-        d.pop(k, None)
-    with open(FRESH_STORE + ".tmp", "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(FRESH_STORE + ".tmp", FRESH_STORE)
+
+    def f(d):
+        if on:
+            d[k] = time.time()
+        else:
+            d.pop(k, None)
+    store.update(FRESH_STORE, f, {})
 
 
 def _fresh_start(p):
@@ -680,6 +676,98 @@ def power_all(customer, user):
     return res or ["No desktops or servers to switch."]
 
 
+def _empty_recycle_bin(p):
+    """hub 2.59.0: only items deleted more than 7 days ago (the deletion time is in each $I file), every user."""
+    vol = p.get("volume", "C:").upper()
+    if not VOLUME_RE.match(vol):
+        raise A.ActionError("Invalid drive.")
+    return r"""$d = '__D__'; $cut = (Get-Date).AddDays(-7); $n = 0; $bytes = 0; $left = 0
+$rb = $d + ':\$Recycle.Bin'
+if (-not (Test-Path -LiteralPath $rb)) { "There's no Recycle Bin on $($d):."; return }
+foreach ($u in @(Get-ChildItem -LiteralPath $rb -Directory -Force -ErrorAction SilentlyContinue)) {
+  foreach ($i in @(Get-ChildItem -LiteralPath $u.FullName -Force -Filter '$I*' -ErrorAction SilentlyContinue)) {
+    try { $b = [IO.File]::ReadAllBytes($i.FullName); $when = [DateTime]::FromFileTime([BitConverter]::ToInt64($b, 16)) } catch { continue }
+    if ($when -gt $cut) { $left++; continue }
+    $r = Join-Path $u.FullName ('$R' + $i.Name.Substring(2))
+    if (Test-Path -LiteralPath $r) {
+      $it = Get-Item -LiteralPath $r -Force
+      $sz = if ($it.PSIsContainer) { [long](Get-ChildItem -LiteralPath $r -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $it.Length }
+      Remove-Item -LiteralPath $r -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $r) { continue }
+      $bytes += $sz }
+    Remove-Item -LiteralPath $i.FullName -Force -ErrorAction SilentlyContinue
+    $n++
+  }
+}
+"Removed $n item(s) deleted more than 7 days ago from the Recycle Bins on $($d): ($([math]::Round($bytes / 1GB, 2)) GB). $left item(s) deleted in the last 7 days are still there."
+""".replace("__D__", vol[0])
+
+
+def _clear_outlook_cache(p):
+    """hub 2.60.1: delete the Outlook .ost caches of people who haven't signed in to this PC for N days (default 30).
+    Never .pst (personal archives), never anyone signed in now, never a file Outlook has open."""
+    try:
+        days = int(p.get("days") or 30)
+    except ValueError:
+        raise A.ActionError("Invalid number of days.")
+    if days not in (30, 60, 90, 180):
+        raise A.ActionError("Pick 30, 60, 90 or 180 days.")
+    return r"""$days = __DAYS__; $cut = (Get-Date).AddDays(-$days)
+function LastLogon($p) {   # the profile service's own load/unload times (Windows 10+); LastUseTime alone is touched by other software
+  $r = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($p.SID)" -ErrorAction SilentlyContinue
+  $t = @()
+  foreach ($k in 'LocalProfileLoadTime', 'LocalProfileUnloadTime') {
+    $hi = $r."$($k)High"; $lo = $r."$($k)Low"
+    if ($null -ne $hi -and $null -ne $lo) {
+      $ft = ([long][BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$hi), 0) -shl 32) -bor [long][BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$lo), 0)
+      if ($ft -gt 0) { $t += [DateTime]::FromFileTime($ft) } } }
+  if (-not $t -and $p.LastUseTime) { $t += $p.LastUseTime }
+  $t | Sort-Object -Descending | Select-Object -First 1
+}
+$done = @(); $kept = @(); $freed = 0
+foreach ($p in @(Get-CimInstance Win32_UserProfile -ErrorAction Stop | Where-Object { -not $_.Special -and $_.LocalPath })) {
+  $name = Split-Path $p.LocalPath -Leaf
+  $osts = @(Get-ChildItem -LiteralPath (Join-Path $p.LocalPath 'AppData\Local\Microsoft\Outlook') -Filter *.ost -File -Force -ErrorAction SilentlyContinue)
+  if (-not $osts) { continue }
+  $gb = [math]::Round(($osts | Measure-Object Length -Sum).Sum / 1GB, 1)
+  if ($p.Loaded) { $kept += "$name ($gb GB, signed in now)"; continue }
+  $last = LastLogon $p
+  if (-not $last) { $kept += "$name ($gb GB, last sign-in unknown)"; continue }
+  if ($last -gt $cut) { $kept += "$name ($gb GB, signed in $($last.ToString('dd MMM')))"; continue }
+  $gone = 0; $busy = 0
+  foreach ($f in $osts) {
+    try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $gone += $f.Length } catch { $busy++ } }
+  $freed += $gone
+  $done += "$name ($([math]::Round($gone / 1GB, 1)) GB, last signed in $($last.ToString('dd MMM yyyy')))" + $(if ($busy) { ", $busy file(s) in use left" } else { "" })
+}
+if ($done) { "Cleared the Outlook cache of " + ($done -join '; ') + ". Freed $([math]::Round($freed / 1GB, 1)) GB. Outlook downloads their mail again the next time they open it." }
+else { "Nobody here has an Outlook cache and has been away for more than $days days, so nothing was deleted." }
+if ($kept) { "Left alone: " + ($kept -join '; ') + "." }
+""".replace("__DAYS__", str(days))
+
+
+REMOVE_WINDOWS_OLD = r"""$w = "$env:SystemDrive\Windows.old"
+if (-not (Test-Path -LiteralPath $w)) { "There's no Windows.old folder on this machine."; return }
+$age = ((Get-Date) - (Get-Item -LiteralPath $w -Force).CreationTime).TotalDays
+if ($age -lt 10) { throw "Windows.old is only $([int]$age) day(s) old. For 10 days after an upgrade Windows can use it to go back, so the hub leaves it until then." }
+$cmd = "takeown /F `"$w`" /R /A /D Y >NUL 2>&1 & icacls `"$w`" /grant *S-1-5-32-544:F /T /C /Q >NUL 2>&1 & rd /s /q `"$w`""
+$a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c $cmd"
+$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Priority 7
+Register-ScheduledTask -TaskName 'Monitoring remove Windows.old' -Action $a -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null
+Start-ScheduledTask -TaskName 'Monitoring remove Windows.old'
+"Started removing Windows.old ($([int]$age) days old) in the background. It takes 5 to 30 minutes; scan the drive again afterwards to see the space back."
+"""
+
+HIBERNATE_OFF = r"""$port = 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32    # laptop/notebook/tablet chassis (a UPS can look like a battery, so not Win32_Battery)
+if (@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes | Where-Object { $_ -in $port }).Count) { throw "This is a laptop: it hibernates to save work when the battery runs low, so the hub leaves hibernation on." }
+$f = "$env:SystemDrive\hiberfil.sys"
+$was = if (Test-Path -LiteralPath $f) { [math]::Round((Get-Item -LiteralPath $f -Force).Length / 1GB, 1) } else { 0 }
+powercfg.exe /hibernate off
+if ($LASTEXITCODE -ne 0) { throw "powercfg couldn't turn hibernation off (exit code $LASTEXITCODE)." }
+"Hibernation is off and hiberfil.sys ($was GB) is gone. Fast Startup is off too, so shutdowns are full shutdowns. To undo, run on the machine: powercfg /hibernate on"
+"""
+
+
 FIXES = {
     "restart-service": ("Restart service {service}",
                         "Starts (or restarts) the Windows service. Refuses if the service is disabled.",
@@ -691,6 +779,21 @@ FIXES = {
                      "Never touches Desktop, Documents, Downloads or other user folders, or the recycle bin. "
                      "On a data drive it deletes nothing and lists the largest folders instead.",
                      _disk_cleanup),
+    "empty-recycle-bin": ("Empty the Recycle Bins on {volume}",
+                          "Removes items people deleted more than 7 days ago from every user's Recycle Bin on this drive. "
+                          "Anything deleted in the last 7 days stays, so a mistake can still be undone.", _empty_recycle_bin),
+    "clear-outlook-cache": ("Clear Outlook caches of people who are away",
+                            "Deletes the Outlook mailbox cache (.ost) of everyone who hasn't signed in to this PC for that "
+                            "long. Their mail is safe on the mail server; Outlook downloads it again if they come back. "
+                            "Never touches .pst archives, anyone signed in now, or a profile whose last sign-in is unknown.",
+                            _clear_outlook_cache),
+    "remove-windows-old": ("Remove Windows.old",
+                           "Deletes the previous Windows version that an upgrade left behind (often 10-30 GB). Refuses in the "
+                           "first 10 days after the upgrade, while Windows can still go back. Runs in the background.",
+                           lambda p: REMOVE_WINDOWS_OLD),
+    "hibernate-off": ("Turn off hibernation",
+                      "Runs powercfg /hibernate off, which deletes hiberfil.sys (often as big as the memory) and switches off "
+                      "Fast Startup. Refuses on laptops, which need hibernation when the battery runs low.", lambda p: HIBERNATE_OFF),
     "start-vm": ("Start VM '{vm}'", "Starts the virtual machine on this Hyper-V host.", _start_vm),
     "av-signatures": ("Update antivirus definitions", "Downloads the latest Microsoft Defender definitions.",
                       _av_signatures),
@@ -981,7 +1084,12 @@ def alert_extras(labels):
     acts = []
     if labels.get("alertname") == "AppKeepsCrashing" and labels.get("app"):
         acts = crash_actions(cust, inst, labels["app"])
-    return [(title(f, p), f"{HUB_URL}/fix?t={sign({'c': cust, 'm': inst, 'f': f, 'p': p})}") for f, p in acts]
+    out = [(title(f, p), f"{HUB_URL}/fix?t={sign({'c': cust, 'm': inst, 'f': f, 'p': p})}") for f, p in acts]
+    vol = (labels.get("volume") or "").upper()
+    if labels.get("alertname") in ("DiskSpaceLow", "DiskSpaceCritical", "DiskWillFillWithin7Days") and VOLUME_RE.match(vol):
+        from urllib.parse import quote     # hub 2.59.0: the WinDirStat-style breakdown (scanned when the alert fires)
+        out.append(("See what's using the space", f"{HUB_URL}/machine?m={quote(cust + '|' + inst)}&tab=space&vol={vol}"))
+    return out
 
 
 def preview(fix, params):

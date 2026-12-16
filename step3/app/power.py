@@ -14,6 +14,8 @@ kWh are worked out from 5-minute samples over the period; a PC that is off or as
 All PCs tab and kept in STATE_DIR/power.json.
 """
 import json
+import safefile
+import store
 import os
 import time
 from datetime import datetime
@@ -38,8 +40,7 @@ def _q(c):
 
 def _load():
     try:
-        with open(SETTINGS) as f:
-            return json.load(f)
+        return store.read(SETTINGS)
     except (OSError, ValueError):
         return {}
 
@@ -58,11 +59,7 @@ def set_price(cust, value, user):
         raise ValueError("Enter the price in pence per kWh, e.g. 24.5")
     if not 1 <= p <= 200:
         raise ValueError("That doesn't look like a price per kWh in pence (1 to 200).")
-    d = _load()
-    d.setdefault(cust, {})["pence"] = p
-    with open(SETTINGS + ".tmp", "w") as f:
-        json.dump(d, f, indent=1)
-    os.replace(SETTINGS + ".tmp", SETTINGS)
+    store.update(SETTINGS, lambda d: d.setdefault(cust, {}).__setitem__("pence", p), {})
     _CACHE.clear()
     A.audit({"customer": cust, "action": "power-price", "user": user, "stage": "done", "detail": f"{p}p per kWh"})
     return f"Electricity price for {cust} set to {p:g}p per kWh."
@@ -176,7 +173,7 @@ figures for the motherboard, memory, disks and fans; monitors aren't included (a
 off or asleep counts as nothing. Out of hours means before 7:00, after 19:00 and weekends.</p>
 <form method=post action=/actions/power-price style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'>
 <input type=hidden name=csrf value='{csrf}'><input type=hidden name=c value='{esc(cust)}'><input type=hidden name=back value={back}>
-Electricity price <input name=pence value='{p:g}' style='width:80px'> pence per kWh <button class=sec>Save</button></form></div>"""
+Electricity price <input name=pence value='{p:g}' style='width:80px'> pence per kWh <button>Save</button></form></div>"""
 
 
 def machine_card(cust, inst):
@@ -193,7 +190,7 @@ def machine_card(cust, inst):
     parts = _by(f'monitoring_power_part_watts{{{s}}}', "part") if now is not None else {}
     bits = ", ".join(f"{PARTS.get(k, k)} {v:.0f} W" for k, v in sorted(parts.items(), key=lambda kv: -kv[1]))
     p = price(cust)
-    head = (f"<p><b>{now:.0f} W</b> now <span class=muted>({esc(METHODS.get(meth, meth))})</span></p>"
+    head = (f"<p><b>{now:.0f} W</b> now" + (f" <span class=muted>({esc(METHODS.get(meth, meth))})</span>" if meth else "") + "</p>"
             + (f"<p class=muted>Made up of: {esc(bits)}, then power supply losses.</p>" if bits and meth != "battery" else "")
             if now is not None else "<p class=muted>Off or asleep right now.</p>")
     tail = ""

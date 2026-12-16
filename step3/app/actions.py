@@ -15,6 +15,8 @@ Config: /etc/alert-assistant/remote.json, e.g.
 }
 """
 import json
+import safefile
+import store
 import os
 import re
 import secrets
@@ -38,42 +40,31 @@ class ActionError(Exception):
 
 def conf(customer):
     try:
-        with open(CONF_FILE) as f:
-            c = json.load(f)[customer]
+        c = store.read(CONF_FILE)[customer]
     except (OSError, KeyError, ValueError):
         raise ActionError(f"The hub has no admin account for '{customer}' yet, so it can't run fixes there. Add one on Settings > Customers > Admin account for fixes.")
     return c
 
 
 def audit(event):
-    os.makedirs(STATE_DIR, exist_ok=True)
     event = {"time": datetime.now().isoformat(timespec="seconds"), **event}
-    with open(AUDIT, "a") as f:
-        f.write(json.dumps(event) + "\n")
+    store.append(AUDIT, event)       # hub 2.57.0: in hub.db
     return event
 
 
 def audit_tail(n=50):
-    try:
-        with open(AUDIT) as f:
-            return [json.loads(x) for x in f.readlines()[-n:]][::-1]
-    except OSError:
-        return []
+    return store.tail(AUDIT, n)
 
 
 def _jobs():
     try:
-        with open(JOBS) as f:
-            return json.load(f)
+        return store.read(JOBS)
     except (OSError, ValueError):
         return []
 
 
 def _save_jobs(jobs):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(JOBS + ".tmp", "w") as f:
-        json.dump(jobs[-200:], f, indent=1)
-    os.replace(JOBS + ".tmp", JOBS)
+    store.save(JOBS, jobs[-200:], indent=1)
 
 
 # ------------------------------------------------------------------ targets
@@ -134,6 +125,12 @@ def creds(customer, machine=None):
 
 def no_account(customer, machine=None):
     """Why the hub can't run fixes on this machine for want of an admin account, or "" if it has one (no file is read)."""
+    try:      # hub 2.58.0: an approved job-channel agent needs no account
+        import agent_jobs
+        if machine and agent_jobs.mode(customer) != "winrm" and agent_jobs.agent_for(customer, machine)[0]:
+            return ""
+    except Exception:
+        pass
     try:
         c = conf(customer)
     except ActionError as e:
@@ -216,6 +213,23 @@ def clean_ps_error(err):
 
 
 def _ps(customer, machine, script):
+    # hub 2.58.0: the machine's agent fetches the job over the job channel when it can (agent_jobs.py); WinRM otherwise
+    import agent_jobs
+    try:
+        r = agent_jobs.try_run(customer, machine, script)
+    except agent_jobs.AgentUnavailable as e:
+        raise ActionError(str(e))
+    if r is not None:
+        code, out, err = r
+        out, err = out.lstrip("\ufeff").strip(), re.sub(r"\x1b\[[0-9;]*m", "", err).strip()
+        if code != 0:
+            raise ActionError(f"{machine}: {clean_ps_error(err) or out or 'remote command failed'}"[:1500])
+        return out
+    return _ps_winrm(customer, machine, script)
+
+
+def _ps_winrm(customer, machine, script):
+    """Always over WinRM (setting up the job channel itself, and machines without an agent)."""
     sess = _session(customer, machine)
     r = sess.run_ps(script) if len(script) <= INLINE_MAX else _run_long(sess, script)
     out, err = r.std_out.decode(errors="replace").strip(), r.std_err.decode(errors="replace").strip()

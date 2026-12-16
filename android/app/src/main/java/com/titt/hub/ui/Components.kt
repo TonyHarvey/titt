@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -93,7 +95,8 @@ fun Logo(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun TittCard(modifier: Modifier = Modifier, title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+fun TittCard(modifier: Modifier = Modifier, title: String? = null, badge: String = "", badgeTone: Tone = Tone.Plain,
+             content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
@@ -101,7 +104,10 @@ fun TittCard(modifier: Modifier = Modifier, title: String? = null, content: @Com
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (title != null) Text(title, style = MaterialTheme.typography.titleLarge)
+        if (title != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f, fill = false))
+            if (badge.isNotEmpty()) Badge(badge, badgeTone)
+        }
         content()
     }
 }
@@ -110,28 +116,40 @@ enum class Tone { Ok, Warn, Bad, Fixed, Plain }
 
 fun toneFor(severity: String) = when (severity) { "critical" -> Tone.Bad; "warning" -> Tone.Warn; else -> Tone.Plain }
 
+fun toneOf(t: String) = when (t) { "bad", "err" -> Tone.Bad; "warn" -> Tone.Warn; "ok" -> Tone.Ok; "fixed" -> Tone.Fixed; else -> Tone.Plain }
+
+/** Text and background colours of a status, the same in every screen: dark shades on light, light shades on dark. */
+@Composable
+fun toneColors(tone: Tone): Pair<Color, Color> = if (LocalDark.current) when (tone) {
+    Tone.Ok -> Color(0xFF32D583) to Color(0xFF052E1C)
+    Tone.Warn -> Color(0xFFFDB022) to Color(0xFF3A2604)
+    Tone.Bad -> Color(0xFFF97066) to Color(0xFF3B0D0C)
+    Tone.Fixed -> Color(0xFF84CAFF) to Color(0xFF102A56)
+    Tone.Plain -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
+} else when (tone) {
+    Tone.Ok -> Titt.Ok to Titt.OkBg
+    Tone.Warn -> Titt.Warn to Titt.WarnBg
+    Tone.Bad -> Titt.Bad to Titt.BadBg
+    Tone.Fixed -> Titt.Fixed to Titt.FixedBg
+    Tone.Plain -> Titt.Muted to Color(0xFFF2F4F7)
+}
+
 @Composable
 fun Badge(text: String, tone: Tone) {
-    val (fg, bg) = when (tone) {
-        Tone.Ok -> Titt.Ok to Titt.OkBg
-        Tone.Warn -> Titt.Warn to Titt.WarnBg
-        Tone.Bad -> Titt.Bad to Titt.BadBg
-        Tone.Fixed -> Titt.Fixed to Titt.FixedBg
-        Tone.Plain -> Titt.Muted to Color(0xFFF2F4F7)
-    }
-    Text(text, color = fg, style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.background(bg, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
+    val (fg, bg) = toneColors(tone)
+    Text(text, color = fg, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1,
+        overflow = TextOverflow.Ellipsis, modifier = Modifier.background(bg, RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 3.dp))
 }
 
 @Composable
 fun Dot(tone: Tone) {
-    val c = when (tone) { Tone.Ok -> Titt.Ok; Tone.Warn -> Titt.Warn; Tone.Bad -> Titt.Bad; Tone.Fixed -> Titt.Fixed; Tone.Plain -> Titt.Muted }
+    val c = toneColors(tone).first
     Box(Modifier.size(10.dp).background(c, CircleShape))
 }
 
 @Composable
 fun Kpi(label: String, value: String, tone: Tone = Tone.Plain, sub: String = "", modifier: Modifier = Modifier) {
-    val c = when (tone) { Tone.Ok -> Titt.Ok; Tone.Warn -> Titt.Warn; Tone.Bad -> Titt.Bad; Tone.Fixed -> Titt.Fixed; Tone.Plain -> MaterialTheme.colorScheme.onSurface }
+    val c = if (tone == Tone.Plain) MaterialTheme.colorScheme.onSurface else toneColors(tone).first
     Column(
         modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)).padding(12.dp)
@@ -139,6 +157,20 @@ fun Kpi(label: String, value: String, tone: Tone = Tone.Plain, sub: String = "",
         Text(value, style = MaterialTheme.typography.headlineMedium, color = c)
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** CPU / Memory / Disk bars on a machine card: label, bar, figure on one line each, like the web page. */
+@Composable
+fun Meter(label: String, value: String, pct: Double?, tone: Tone) {
+    val fill = if (tone == Tone.Plain) toneColors(Tone.Ok).first else toneColors(tone).first
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(64.dp))
+        Box(Modifier.weight(1f).height(8.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))) {
+            if (pct != null) Box(Modifier.fillMaxWidth((pct / 100.0).coerceIn(0.02, 1.0).toFloat()).height(8.dp).background(fill, RoundedCornerShape(50)))
+        }
+        Text(value.ifEmpty { "-" }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(40.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
 
@@ -155,18 +187,19 @@ fun Empty(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium
 
 @Composable
 fun ErrorBox(text: String, onRetry: (() -> Unit)? = null) {
+    val (fg, bg) = toneColors(Tone.Bad)
     Column(
-        Modifier.fillMaxWidth().background(Titt.BadBg, RoundedCornerShape(12.dp)).padding(14.dp),
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(text, color = Titt.Bad, style = MaterialTheme.typography.bodyMedium)
+        Text(text, color = fg, style = MaterialTheme.typography.bodyMedium)
         if (onRetry != null) TextButton(onClick = onRetry) { Text("Try again") }
     }
 }
 
 @Composable
 fun Notice(text: String, tone: Tone = Tone.Ok, onDismiss: () -> Unit) {
-    val (fg, bg) = if (tone == Tone.Bad) Titt.Bad to Titt.BadBg else Titt.Ok to Titt.OkBg
+    val (fg, bg) = toneColors(if (tone == Tone.Bad) Tone.Bad else Tone.Ok)
     Row(
         Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).clickable { onDismiss() }.padding(14.dp),
         verticalAlignment = Alignment.CenterVertically

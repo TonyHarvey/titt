@@ -8,6 +8,7 @@ The web page (running as alert-assistant, not root) saves an uploaded hub-X.Y.Z.
   4. writes the result to upgrade-status.json and upgrade.log for the page to show.
 """
 import json
+import safefile
 import logging
 import os
 import re
@@ -36,11 +37,7 @@ def status():
 
 
 def _save(st):
-    os.makedirs(UP_DIR, exist_ok=True)
-    with open(STATUS + ".tmp", "w") as f:
-        json.dump(st, f, indent=1)
-    os.chmod(STATUS + ".tmp", 0o644)
-    os.replace(STATUS + ".tmp", STATUS)
+    safefile.write_json(STATUS, st, mode=0o644, indent=1)
 
 
 def check_bundle(path):
