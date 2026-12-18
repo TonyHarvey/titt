@@ -23,6 +23,8 @@ def prom(query, at=None):
     q = query; LOG.write("Q " + q.replace("\n", " ") + "\n"); LOG.flush()
     if "ALERTS{" in q and "count_over_time" not in q:
         return [({**l, "alertstate": "firing", "__name__": "ALERTS"}, 1.0) for l, _, _ in ALERTS]
+    if 'job="linux"' in q:
+        return linux(q)
     if re.search(r'\bup\{', q) and "time()" not in q and 'job="windows"' in q:
         return [({"customer": c, "instance": m, "job": "windows", "role": r}, 1.0) for c, m, r in _machines(q)]
     return answer(q)
@@ -71,7 +73,7 @@ RULES = [
 ]
 PROCS_CPU = [("sqlservr", .9), ("MsMpEng", .45), ("Dentrix.Server", .3), ("svchost", .22), ("chrome", .18), ("TiWorker", .1), ("explorer", .04)]
 PROCS_MEM = [("sqlservr", 4.8e9), ("chrome", 2.1e9), ("svchost", 1.9e9), ("Dentrix.Server", 1.4e9), ("OUTLOOK", .62e9), ("MsMpEng", .41e9)]
-def answer(q):
+def _answer(q):
     if q.startswith("topk(8, sum by (process)"):
         return [({"process": p}, v) for p, v in PROCS_CPU]
     if q.startswith("topk(8, max by (process)"):
@@ -93,6 +95,38 @@ def answer(q):
     if q.startswith("count(max by (instance) (last_over_time(up{"):
         return [({}, float(len(list(_machines(q)))))]
     return []
+# Proxmox host "acme-pve" (hub 2.61.2 phone-layout check): containers/VMs with long names, and installed programs
+PVE = [("lxc/207", "stirling-pdf", 1, 735, 1280, 62, 3), ("lxc/220", "netbox", 1, 1153, 2048, 70, 5),
+       ("lxc/105", "paperless-ngx-documents", 1, 1890, 2048, 91, 12), ("qemu/301", "WIN11-TESTBENCH", 1, 6100, 8192, None, 22),
+       ("lxc/230", "uptime-kuma", 0, 0, 512, 40, 0), ("lxc/231", "homeassistant", 1, 410, 1024, 33, 2)]
+SOFT = [("Microsoft Office Professional Plus 2021 - en-us", "16.0.20326.20468", "Microsoft Corporation"),
+        ("Microsoft OneDrive", "26.218.1108.0006", "Microsoft Corporation"), ("Microsoft Edge", "143.0.3650.80", "Microsoft Corporation"),
+        ("Microsoft Teams Meeting Add-in for Microsoft Office", "1.26.25904", "Microsoft"),
+        ("Dentrix Enterprise Client 11.0.2", "11.0.2.344", "Henry Schein One"), ("7-Zip 24.09 (x64)", "24.09", "Igor Pavlov"),
+        ("WebEx Productivity Tools", "42.6.0.1234", "Cisco WebEx LLC")]
+def _pve(q):
+    if "pve_" not in q and 'job="pve"' not in q: return None
+    if 'customer="' in q and 'customer="acme"' not in q: return []
+    def r(f): return [({"customer": "acme", "instance": "acme-pve", "id": i}, float(f(g))) for g in PVE for i in [g[0]] if f(g) is not None]
+    if q.startswith("pve_guest_info"):
+        return [({"customer": "acme", "instance": "acme-pve", "id": g[0], "name": g[1], "type": g[0].split("/")[0]}, 1.0) for g in PVE]
+    if q.startswith("pve_up"): return r(lambda g: g[2])
+    if q.startswith("pve_memory_usage"): return r(lambda g: g[3] * 1048576)
+    if q.startswith("pve_memory_size"): return r(lambda g: g[4] * 1048576)
+    if q.startswith("100 * pve_disk"): return r(lambda g: g[5])
+    if q.startswith("100 * pve_cpu"): return r(lambda g: g[6])
+    if q.startswith("pve_onboot"): return r(lambda g: 1)
+    if q.startswith("up{"): return [({"customer": "acme", "instance": "acme-pve", "job": "pve"}, 1.0)]
+    return []
+def _soft(q):
+    if "monitoring_software_info" not in q: return None
+    return [({"customer": c, "instance": m, "name": n, "version": v, "publisher": p}, 1.0)
+            for c, m, r in _machines(q) if r == "workstation" for n, v, p in SOFT]
+def answer(q):
+    for f in (_pve, _soft):
+        v = f(q)
+        if v is not None: return v
+    return _answer(q)
 def prom_range2(query, start, end, step):
     LOG.write("R " + query.replace("\n", " ") + "\n"); LOG.flush()
     if "ALERTS{" in query:
@@ -157,3 +191,45 @@ def fake_live(n=6):
              {"n": "svchost", "cpu": j(1.8, 0.8), "mem": 1.92, "k": 84}, {"n": "TiWorker", "cpu": j(1.2, 1.1), "mem": 0.33, "k": 1},
              {"n": "explorer", "cpu": 0.4, "mem": 0.21, "k": 1}, {"n": "OUTLOOK", "cpu": 0.3, "mem": 0.62, "k": 1}]
     return json.dumps({"cores": 8, "memGB": 34.1, "samples": samples, "procs": procs})
+
+
+# Linux / Proxmox hosts (hub 2.65.0 machine page)
+LINUX = {"acme": {"acme-pve": "proxmox-host"}}
+def linux(q):
+    cu, inst = _sel(q, "customer"), _sel(q, "instance")
+    hs = [(c, m, r) for c, ms in LINUX.items() for m, r in ms.items()
+          if (not cu or re.fullmatch(cu, c)) and (not inst or re.fullmatch(inst.replace("(?i)", ""), m, re.I))]
+    lab = lambda c, m, r, **k: {"customer": c, "instance": m, "job": "linux", "role": r, **k}
+    if re.search(r"\bup\{", q) or q.startswith("max by (customer, instance, role) (up"):
+        return [(lab(c, m, r, ui="https://192.168.50.5:8006"), 1.0) for c, m, r in hs]
+    if "node_filesystem_size_bytes" in q:
+        return [(lab(c, m, r, mountpoint=mp, fstype=fs), sz) for c, m, r in hs for mp, fs, sz, _ in FS]
+    if "node_filesystem_avail_bytes" in q:
+        return [(lab(c, m, r, mountpoint=mp, fstype=fs), av) for c, m, r in hs for mp, fs, _, av in FS]
+    vals = [("node_cpu_seconds_total{" , 12.0), ("MemAvailable", 63.0), ("MemTotal_bytes{" , 64.0), ("SwapFree", 1.2e9),
+            ("SwapTotal_bytes{", 8e9), ("node_boot_time", 23.0), ("apt_upgrades_pending", 4.0), ("node_reboot_required", 1.0),
+            ("node_hwmon_temp", 54.0)]
+    if q.startswith("count(node_cpu"):
+        return [(lab(c, m, r), 16.0) for c, m, r in hs]
+    for k, v in vals:
+        if k in q:
+            return [(lab(c, m, r), v) for c, m, r in hs]
+    return []
+FS = [("/", "ext4", 100e9, 61e9), ("/var/lib/vz", "ext4", 900e9, 95e9), ("/mnt/backup", "zfs", 4e12, 2.9e12)]
+
+
+def fake_firewall():
+    """Machine > Fix it > Firewall exceptions: what firewall.LIST_SCRIPT returns (hub 2.70.0)."""
+    import json
+    r = lambda **k: {"dir": "Inbound", "action": "Allow", "enabled": "True", "profile": "Domain, Private", "proto": "Any",
+                     "lport": "Any", "rport": "Any", "remote": "LocalSubnet", "program": "Any", "desc": "", "group": "", **k}
+    return json.dumps({
+        "ours": [r(name="TITT: Sage accounts", program=r"C:\Program Files (x86)\Sage\Accounts\Sage.exe",
+                   desc="Added from the TITT hub by admin on 17 Dec 2026: Sage needs the server", group="TITT exceptions (added from the hub)"),
+                 r(name="TITT: Label printer", proto="TCP", lport="9100", remote="192.168.50.40",
+                   desc="Added from the TITT hub by admin on 12 Dec 2026", group="TITT exceptions (added from the hub)")],
+        "blocked": [r(name="Zoom Video Meetings", action="Block", profile="Private, Public",
+                      program=r"C:\Users\sarah\AppData\Roaming\Zoom\bin\Zoom.exe")],
+        "others": [r(name="Dentally Bridge", proto="TCP", lport="5050", remote="Any", profile="Any")],
+        "profiles": [{"name": n, "on": "True", "local": "True"} for n in ("Domain", "Private", "Public")],
+        "active": ["Domain"]})

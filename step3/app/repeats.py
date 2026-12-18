@@ -28,6 +28,8 @@ FIXES = [
     ("LinuxDiskSpace", "The disk keeps filling: log rotation, old backups/images, or a bigger disk."),
     ("ContainerDisk", "The container disk keeps filling: grow it (pct resize) and cap what fills it (retention/log rotation)."),
     ("DiskSlow", "The disk is regularly overloaded: an SSD, or move heavy jobs (backups, scans) out of hours."),
+    ("DiskIORetries", "Disk I/O retries keep coming back: update the storage driver (Intel RST/VMD) and the disk's firmware, "
+                      "reseat its cable on desktops; replace the disk if bad blocks or SMART warnings appear."),
     ("DiskOrFilesystemErrors", "Disk errors keep coming back: back up, check disk health, replace the disk or its cable."),
     ("ImportantServiceStopped", "The same service keeps stopping: set its Recovery options (restart on failure), update the app "
                                 "behind it, and read its own log for why it stops."),

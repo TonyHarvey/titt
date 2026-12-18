@@ -171,9 +171,12 @@ def linux_snapshot(customer, instance):
     return snap
 
 
-NETWORK_JOBS = ("network_ping", "network_http", "snmp")
+NETWORK_JOBS = ("network_ping", "network_http", "snmp", "snmp_switch")
 NETWORK_ALERTS = ("InternetDown", "InternetWasDown", "InternetPacketLoss", "InternetSlow", "SiteVPNDown",
-                  "RouterSNMPUnreachable", "RouterRebooted", "RouterWANLinkDown", "WANLinkFlapping", "RouterWANErrors")
+                  "RouterSNMPUnreachable", "RouterRebooted", "RouterWANLinkDown", "WANLinkFlapping", "RouterWANErrors",
+                  # hub 2.67.0: managed switches and the phone system
+                  "SwitchUnreachable", "SwitchPortFlapping", "SwitchPortErrors", "PhoneSystemUnreachable",
+                  "PhoneCallQualityPoor")
 
 
 def is_network_alert(labels):
@@ -204,6 +207,23 @@ def network_snapshot(customer):
                    "packet_loss_pct_last_hour": round(loss.get((site, kind), 0), 1),
                    "ping_ms_last_15m": round(rtt[(site, kind)], 1) if (site, kind) in rtt else None,
                    "down_minutes_last_7_days": int(down7.get((site, kind), 0))}
+    # hub 2.67.0: the phone system's server (kind="voip", network/add-voip.sh): loss and jitter, as calls feel them
+    vk = ("site", "instance")
+    vnow = by(f"max by (site, instance) (probe_success{{{c},kind=\"voip\"}})", vk)
+    vloss = by(f"100 * (1 - max by (site, instance) (avg_over_time(probe_success{{{c},kind=\"voip\"}}[1h])))", vk)
+    vrtt = by(f"1000 * max by (site, instance) (avg_over_time(probe_icmp_duration_seconds{{{c},kind=\"voip\",phase=\"rtt\"}}[15m]))", vk)
+    vjit = by(f"1000 * max by (site, instance) (stddev_over_time(probe_icmp_duration_seconds{{{c},kind=\"voip\",phase=\"rtt\"}}[15m]))", vk)
+    for (site, inst), v in sorted(vnow.items()):
+        snap["sites"].setdefault(site or "main", {}).setdefault("phones", []).append(
+            {"name": inst, "working": v == 1, "packet_loss_pct_last_hour": round(vloss.get((site, inst), 0), 1),
+             "ping_ms_last_15m": round(vrtt[(site, inst)], 1) if (site, inst) in vrtt else None,
+             "jitter_ms_last_15m": round(vjit[(site, inst)], 1) if (site, inst) in vjit else None})
+    try:   # managed switches (network/switches kit): answering or not, and ports with trouble
+        for l, v in prom(f'up{{{c},job="snmp_switch"}}'):
+            snap.setdefault("switches", []).append({"name": l.get("instance", ""), "site": l.get("site", "") or "main",
+                                                    "answering": v == 1})
+    except Exception:
+        pass
     rk = ("instance",)
     try:
         routers = prom(f'up{{{c},job="snmp"}}')

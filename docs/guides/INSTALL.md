@@ -1,13 +1,14 @@
 # Set up TITT: the simple install guide
 
-About an hour from nothing to your first customer's PCs showing up. Every picture below is from the real hub, filled with made-up customers (Acme Dental and Northfield Accountants).
+About 30 minutes for the hub, once. Then about 10 minutes per customer: type a name, paste one line at the site, press one button. Every picture below is from the real hub, filled with made-up customers (Acme Dental and Northfield Accountants).
 
 ![How TITT fits together](img/how-it-fits.svg)
 
-**How it fits together.** The **hub** runs on your own network and is where you look at everything. At each customer a small **site box** collects the readings from their PCs and servers and sends them to the hub through a private **WireGuard VPN**. Each Windows machine runs a small **agent** that reports its health.
+**How it fits together.** The **hub** runs on your own network and is where you look at everything. At each customer a small **site box** (a container, a VM, a few Windows services or Docker containers on a NAS) collects the readings from their PCs and servers and sends them to the hub through a private **WireGuard VPN**. Each Windows machine runs a small **agent** that reports its health.
 
 > **You will need**
-> * A Proxmox host (best), or any Debian/Ubuntu machine or VM, with 2 cores, 2 GB of memory and 32 GB of disk free.
+> * For the hub: a Proxmox host (best), or any Debian/Ubuntu machine or VM, with 2 cores, 2 GB of memory and 32 GB of disk free.
+> * At each customer: their Proxmox host, a Windows server, or (for a small office) nothing at all.
 > * A Gmail address to send alerts from, and a Gmail **app password** for it (myaccount.google.com/apppasswords).
 > * Optional: an AI key (Gemini or Claude) for the plain-English advice, and a GitHub token for one-click updates.
 
@@ -64,41 +65,40 @@ Go to **Settings > Hub health**. The checklist shows what is done and what is le
 
 ![GitHub token](img/github.png)
 
-## Step 6. Add a customer
+## Step 6. Add a customer (about 10 minutes each)
 
 1. **Once only:** on your router, forward **UDP port 51820** to the hub.
-2. **Settings > Customers > Add a customer.** Fill in a short name, the customer's network (e.g. `192.168.50.0/24`), your public address, and the customer's admin account. Press **Add customer**.
+2. **Settings > Customers > Add a customer.** Type the customer's name (for example *Acme Dental*) and choose where their small monitoring box (the **site box**) runs:
 
-![Add a customer](img/add-customer.png)
+| They have | Choose | What you paste, and where |
+|---|---|---|
+| A Proxmox host | **Proxmox host** (most complete) | One line in the host's **Shell**. It makes a small container and looks after the host too. |
+| A Windows server with Hyper-V | **Windows server, as a Hyper-V VM** | One line in an **admin PowerShell** on that server. It makes a small VM. |
+| A Windows server, no Hyper-V | **Windows server, as Windows services** | One line in an **admin PowerShell**. It installs "TITT Site" services. |
+| Up to about 10 PCs, no server | **No site box: just the PCs** | Nothing. You run one file on each PC instead (Step 7). |
+| A NAS or Linux server with Docker | **NAS or Linux server, with Docker** | One line as **root** (Synology/UGREEN: SSH in, then `sudo -i`). It starts the site box as containers. Synology needs Container Manager. |
+| A Debian or Ubuntu machine or VM, no Docker | **Proxmox host**, and paste the line as root on that machine | Same line as Proxmox. |
 
-3. About 20 seconds later, reload the page and press **Download site installer**.
-4. At the customer, copy the file to their Proxmox host (or a small Debian VM) and run:
+The first time, open **More options** and type your hub's public address (like `vpn.example.co.uk:51820`). The hub remembers it.
 
-```bash
-bash site-install-NAME.sh
-```
+3. Press **Add customer**. A few seconds later a **Copy** button appears with the line to paste.
+4. At the customer, paste it where the table says and press Enter. It ticks off each part as it goes (VPN, Prometheus, Proxmox, internet checks, site helper) and ends with **All done**. The hub's page ticks along with it. Nothing is left behind to delete.
 
-It builds the site box, connects it to your hub and checks the hub answers. Delete the file afterwards.
+> **It says the hub doesn't answer?** Check UDP 51820 is forwarded to the hub, then paste the same line again: it carries on from where it stopped. A line works for 24 hours; **Make a new line** gives a fresh one.
 
-## Step 7. Give the hub an admin account for fixes
+## Step 7. Put the agent on the PCs
 
-So the **Fix it** buttons and updates can run, the hub needs an admin account at each customer. If you didn't give one in Step 6, add it in **Settings > Customers > Admin account for fixes** and press **Save**.
+Open **Customer > Agents**. The **Getting this site ready** card at the top shows what is done and has one button on each line that isn't. Press **Put the agent on every PC**:
 
-![Admin account for fixes](img/admin-account.png)
+* **On a domain:** the hub uses the domain controller it found on the network. Add the domain's admin account first (**Settings > Customers > Admin account for fixes**). PCs that are on get the agent now; the rest at their next restart.
+* **No domain** (a workgroup): download **TITT-Setup-NAME.cmd**, put it on a USB stick or a shared folder, double-click it on each PC and click **Yes**. It works for 7 days.
+* **No site box:** press **Download a set-up file for a PC** once per PC and run each file on its PC. Each file is for one PC only (it holds that PC's VPN key): delete it afterwards.
 
-> **PCs not on a domain** (like a home network): give each PC its own local admin account by typing the PC's name in **Machine**.
+New agents are approved by themselves. PCs appear on the hub within a few minutes.
 
-## Step 8. Put the agent on the PCs
+## Step 8 (optional). Extras
 
-Open **Customer > Agents**.
-
-* **On a domain:** fill in **Agent share and Group Policy** once. Every PC installs the agent by itself at its next restart.
-* **PCs that are on now:** press **Scan now** (1), then **Deploy agent** next to each one it finds.
-* **A PC it can't see:** type its name or IP in **Add a machine** (2).
-
-![Machines not monitored yet](img/agents.png)
-
-PCs appear on the hub within about 5 minutes.
+**Customer > Agents > Extras** adds server hardware cards (Dell iDRAC, HPE iLO), managed switches and the phone system from short forms. Turn SNMP on on the device first. Devices the hub found on the network are suggested. You're done when every line on **Getting this site ready** is ticked: the card folds away, and comes back by itself if something at the site stops working.
 
 ## Step 9 (optional). The phone app
 

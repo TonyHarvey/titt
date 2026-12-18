@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import time
+from datetime import datetime
 
 import actions as A
 
@@ -498,23 +499,46 @@ def _firewall_on(p):
     if not PROFILE_RE.match(prof):
         raise A.ActionError("Invalid firewall profile.")
     return f"""$prof = '{prof}'
-$need = @('windows_exporter (monitoring)', 'WinRM from monitoring server')
+# hub 2.71.2: a PC on the job channel fetches its work over an outgoing connection, which the firewall doesn't block,
+# so it doesn't need the hub's WinRM rule (it usually has WinRM off, or closed on purpose)
+$chan = Test-Path "$env:ProgramData\\monitoring\\agent\\agent.json"
+$need = @('windows_exporter (monitoring)') + $(if ($chan) {{ @() }} else {{ @('WinRM from monitoring server') }})
 foreach ($n in $need) {{
   $r = Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue
-  if (-not $r) {{ throw "Not changed: firewall rule '$n' is missing, so turning the firewall on would cut off the hub. Re-run Install-Monitoring.ps1 -EnableRemoteUpdates first." }}
+  if (-not $r) {{
+    if ($n -like 'windows_exporter*') {{ throw "Not changed: firewall rule '$n' is missing, so turning the firewall on would stop the monitoring data. Update the monitoring agent first (it adds the rule)." }}
+    throw "Not changed: firewall rule '$n' is missing, so turning the firewall on would cut off the hub. Set this PC up on the job channel (Customer > Agents), or re-run Install-Monitoring.ps1 -EnableRemoteUpdates first."
+  }}
   $r | Set-NetFirewallRule -Enabled True -Profile Any
+}}
+# hub 2.71.2: keep Remote Desktop working. If RDP is switched on here, switch on Windows' own Remote Desktop rules
+# (group @FirewallAPI.dll,-28752, the same ones System > Remote Desktop turns on) before the firewall goes on.
+$rdp = ''
+if ((Get-ItemProperty 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -ErrorAction SilentlyContinue).fDenyTSConnections -eq 0) {{
+  $rr = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -Direction Inbound -ErrorAction SilentlyContinue)
+  if ($rr.Count) {{
+    $off = @($rr | Where-Object {{ $_.Enabled -ne 'True' }})
+    $rr | Enable-NetFirewallRule
+    $rdp = if ($off.Count) {{ "Remote Desktop is on here, so its firewall rules were switched on first ($($off.Count) of $($rr.Count) were off)." }} else {{ 'Remote Desktop is on here and its firewall rules were already on.' }}
+  }} else {{
+    $rdp = "Remote Desktop is on here but Windows' Remote Desktop firewall rules are missing: RDP may stop working. Add a rule for TCP 3389 if you need it."
+  }}
 }}
 $gpo = Get-NetFirewallProfile -Name $prof -PolicyStore ActiveStore
 $local = Get-NetFirewallProfile -Name $prof -PolicyStore PersistentStore
+# hub 2.78.3: the listening ports are read once (one Get-NetTCPConnection per connection took minutes on a busy SQL server)
+$listen = @{{}}
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ $listen[[int]$_.LocalPort] = 1 }}
 $inbound = Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue |
-  Where-Object {{ $_.RemoteAddress -notmatch '^(127\\.|::1|0\\.0\\.0\\.0)' -and (Get-NetTCPConnection -State Listen -LocalPort $_.LocalPort -ErrorAction SilentlyContinue) }} |
+  Where-Object {{ $_.RemoteAddress -notmatch '^(127\\.|::1|0\\.0\\.0\\.0)' -and $listen.ContainsKey([int]$_.LocalPort) }} |
   Group-Object LocalPort | ForEach-Object {{ "port $($_.Name) from " + (($_.Group.RemoteAddress | Sort-Object -Unique) -join ', ') }}
 # safety net: if the hub can't confirm within 10 minutes, switch the profile back off
 $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -Command Set-NetFirewallProfile -Name $prof -Enabled False; Unregister-ScheduledTask -TaskName '{REVERT_TASK}' -Confirm:`$false"
 $t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10)
 Register-ScheduledTask -TaskName '{REVERT_TASK}' -Action $a -Trigger $t -User SYSTEM -RunLevel Highest -Force | Out-Null
 Set-NetFirewallProfile -Name $prof -Enabled True -ErrorAction Stop
-"Windows Firewall $prof profile switched on (monitoring rules for 9182 and WinRM checked first)."
+"Windows Firewall $prof profile switched on (monitoring rule for 9182" + $(if ($chan) {{ ' checked first; the hub reaches this PC over the job channel).' }} else {{ ' and WinRM checked first).' }})
+if ($rdp) {{ $rdp }}
 if ($inbound) {{ "Connections into this machine just before the change (check these services still work): " + ($inbound -join '; ') }}
 """
 
@@ -752,7 +776,7 @@ $age = ((Get-Date) - (Get-Item -LiteralPath $w -Force).CreationTime).TotalDays
 if ($age -lt 10) { throw "Windows.old is only $([int]$age) day(s) old. For 10 days after an upgrade Windows can use it to go back, so the hub leaves it until then." }
 $cmd = "takeown /F `"$w`" /R /A /D Y >NUL 2>&1 & icacls `"$w`" /grant *S-1-5-32-544:F /T /C /Q >NUL 2>&1 & rd /s /q `"$w`""
 $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c $cmd"
-$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Priority 7
+$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Priority 7 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName 'Monitoring remove Windows.old' -Action $a -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName 'Monitoring remove Windows.old'
 "Started removing Windows.old ($([int]$age) days old) in the background. It takes 5 to 30 minutes; scan the drive again afterwards to see the space back."
@@ -813,7 +837,8 @@ FIXES = {
                      _disable_smb1),
     "firewall-on": ("Turn on the {profile} firewall profile",
                     "Makes sure the hub's own firewall rules (exporter port 9182 and WinRM, both only from the monitoring "
-                    "server) are in place, then turns the profile on. A safety task turns it back off after 10 minutes "
+                    "server; WinRM isn't needed on the job channel) are in place, and if Remote Desktop is on, switches on "
+                    "Windows' Remote Desktop rules so RDP keeps working. Then turns the profile on. A safety task turns it back off after 10 minutes "
                     "unless the hub can still connect afterwards, so a mistake can't lock the hub out. It also lists the "
                     "connections coming into the machine at the time, so you can check those services still work.",
                     _firewall_on),
@@ -862,7 +887,7 @@ FIXES = {
     "repair-system-files": ("Repair system files", "Runs DISM RestoreHealth and then SFC in the background as a "
                             "scheduled task. Repairs damaged Windows files; doesn't touch user files.",
                             _repair_system_files),
-    "disable-app-service": ("Switch off the {process} service",
+    "disable-app-service": ("Switch off the service that runs {process}",
                             "For a background program that keeps crashing: finds the Windows service that runs this program, "
                             "stops it and sets it to Disabled so it can't start (or crash) again. Remembers how it was set. "
                             "Refuses Windows, antivirus and monitoring services. Undo: Turn the app's service back on.",
@@ -929,6 +954,15 @@ FIXES = {
                           "program can only be removed by clicking through its uninstaller, the hub says so and does nothing. "
                           "No restart; anything that needs one finishes at the next restart. The hub never removes the "
                           "monitoring, Sophos, RustDesk, WireGuard, runtimes, drivers or Windows parts.", "uninstall-program"),
+    "firewall-add": ("Allow {rule} through the firewall",
+                     "Adds a Windows Firewall exception (for people without admin rights, who can't). It's in the firewall "
+                     "group 'TITT exceptions (added from the hub)', so the hub can list and remove it later; the same name "
+                     "again replaces it. Allowing a program also switches off the Block rules Windows left for it when "
+                     "someone cancelled the 'allow access' prompt. Never opens Remote Desktop, file sharing, WinRM or SQL "
+                     "Server to anywhere.", "firewall-add"),
+    "firewall-remove": ("Remove firewall exception {rule}",
+                        "Removes an exception the hub added. Rules made by Windows, Group Policy or programs are never touched.",
+                        "firewall-remove"),
     "find-software": ("Find software matching '{package}'", "Searches the winget catalogue (read-only).", "find-software"),
     "update-apps": ("Update all apps",
                     "Updates every app winget knows about (Chrome, Zoom, Adobe Reader, 7-Zip, ...) silently, as SYSTEM. "
@@ -1004,6 +1038,13 @@ FOR_ALERT = {
     "ImportantServiceStopped": ("restart-service", {"service": "service"}),
     "DiskSpaceLow": ("disk-cleanup", {"volume": "volume"}),
     "DiskOrFilesystemErrors": ("disk-health", {}),
+    "DiskBadBlocks": ("disk-health", {}),
+    "DiskIOErrors": ("disk-health", {}),
+    "DiskIORetries": ("disk-health", {}),
+    "DiskUncorrectedErrors": ("disk-health", {}),
+    "FileSystemErrors": ("disk-health", {}),
+    "SSDWearHigh": ("disk-health", {}),
+    "DiskRunsHot": ("disk-health", {}),
     "NetworkErrors": ("network-check", {"nic": "nic"}),
     "DiskSpaceCritical": ("disk-cleanup", {"volume": "volume"}),
     "DiskWillFillWithin7Days": ("disk-cleanup", {"volume": "volume"}),
@@ -1056,6 +1097,35 @@ def for_alert(labels):
     return fix, params, title(fix, params), f"{HUB_URL}/fix?t={tok}"
 
 
+FIXED_WAIT = 45 * 60      # how long an alert shows "fixed, waiting for the next report" instead of the Fix link
+NOT_DONE = ("Still off", "couldn't reconnect", "switch itself back")
+
+
+def recently_fixed(labels):
+    """Minutes since the alert's own fix ran and succeeded on that machine (hub 2.78.4), or None. The alert itself only
+    clears once the machine reports again and Prometheus re-checks it, which can take a few minutes, so until then the
+    page says so instead of offering the same fix again."""
+    m = FOR_ALERT.get(labels.get("alertname"))
+    cust, inst = labels.get("customer"), labels.get("instance")
+    if not m or not cust or not inst:
+        return None
+    fix, copy, const = (m + ({},))[:3]
+    params = {**{p: labels.get(l, "") for p, l in copy.items()}, **const}
+    now = time.time()
+    for e in reversed(A.audit_tail(300)):
+        if e.get("action") != "fix" or e.get("fix") != fix or e.get("customer") != cust or e.get("machine") != inst:
+            continue
+        try:
+            t = datetime.fromisoformat(e["time"]).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if now - t > FIXED_WAIT:
+            return None
+        if e.get("stage") == "done" and (e.get("params") or {}) == params and not any(w in e.get("result", "") for w in NOT_DONE):
+            return max(0, int((now - t) // 60))
+    return None
+
+
 def crash_actions(cust, inst, exe):
     """[(fix, params)] the hub can offer for an app that keeps crashing: switch its service off, uninstall the
     program it belongs to, or update all apps. Each still goes through the confirm page."""
@@ -1106,6 +1176,12 @@ def preview(fix, params):
         import software
         return {"install-software": software.install_script, "find-software": software.search_script,
                 "update-apps": software.upgrade_all_script, "uninstall-program": software.uninstall_script}[fn](params)
+    if fn in ("firewall-add", "firewall-remove"):
+        import firewall
+        try:
+            return firewall.add_script(params)[0] if fn == "firewall-add" else firewall.remove_script(params)
+        except ValueError as e:
+            raise A.ActionError(str(e))
     if fn == "rustdesk-setup":
         import rustdesk
         return rustdesk.preview_script()
@@ -1186,7 +1262,15 @@ def run(customer, machine, fix, params, user):
         script = local_admins.remove_script(customer, params.get("member", ""))
     if fix == "update-agent":
         import agent_update
+        vm = agent_update._vm_route(customer, machine)
+        if vm:            # hub 2.71.0: a Proxmox VM with WinRM off is updated through its host's guest agent
+            import pve_vm_agent
+            return pve_vm_agent.update(customer, [(machine, *vm)], user)[machine] + (
+                ". It takes a few minutes; the badge clears when the agent reports its new version.")
         script = agent_update.script(customer)
+    if fix == "firewall-add":
+        import firewall
+        script, fw_spec = firewall.add_script(params, user)
     if fix == "firmware-check":
         import firmware
         script = firmware.check_script(params, customer)
@@ -1241,6 +1325,10 @@ def run(customer, machine, fix, params, user):
         if any(c in out for c in software.WINGET_BROKEN):
             out += ("\nwinget still can't find it. Either the ID is wrong (use Find first) or App Installer on this "
                     "machine is too old: update 'App Installer' from the Microsoft Store on it.")
+    if fix in ("firewall-add", "firewall-remove"):
+        import firewall
+        firewall.record(customer, machine, fw_spec if fix == "firewall-add" else
+                        {"rule": params.get("rule", "").replace(firewall.PREFIX, "", 1).strip()}, user, removed=fix == "firewall-remove")
     if fix == "uninstall-program":
         import software
         out = f"{params.get('program', '')}: " + software.summarize_uninstall(out, params.get('program', ''))
@@ -1254,7 +1342,7 @@ if (-not $p.Enabled) {{ "Still off: a Group Policy is turning this firewall prof
             out += "\n" + check
         except Exception as e:
             out += (f"\nThe hub couldn't reconnect after the change ({e}). The firewall will switch itself back "
-                    "off within 10 minutes, so nothing else is needed. Check the 'WinRM from monitoring server' rule on the machine before trying again.")
+                    "off within 10 minutes, so nothing else is needed. Check the 'WinRM from monitoring server' rule on the machine (or, on the job channel, that its agent is online) before trying again.")
     if fix == "repair-windows-update":
         try:
             out += f"\nStarted a fresh update scan (job {A.start_update_job(customer, machine, 'Scan', 'All', 'Never', user)})."
@@ -1275,6 +1363,9 @@ if (-not $p.Enabled) {{ "Still off: a Group Policy is turning this firewall prof
     if fix == "find-software":
         import software
         out = software.summarize_search(out)
+    if fix == "disk-health":
+        import disk_health
+        out = disk_health.summarize(out)
     if fix == "wg-setup":
         import wgvpn
         out = wgvpn.record(customer, machine, out, user)
@@ -1296,12 +1387,14 @@ if (-not $p.Enabled) {{ "Still off: a Group Policy is turning this firewall prof
             out = out.replace("RESTART_NEEDED: ", "") + "\n" + A.restart(customer, machine, "03:00", user, machine)
         except A.ActionError as e:
             out = out.replace("RESTART_NEEDED: ", "") + f"\nCouldn't schedule the restart ({e}). Restart {machine} when convenient."
-    if fix in ("disable-smb1-client", "disable-smb1", "setup-wol", "enable-bitlocker", "remove-local-admin"):
-        try:   # re-read the machine's state now, so the hub stops offering a fix that's done
-            A._ps(customer, machine, "Start-ScheduledTask -TaskName 'Monitoring inventory' -ErrorAction SilentlyContinue")
-        except Exception:
-            pass
-    A.audit({"customer": customer, "machine": machine, "action": "fix", "fix": fix, "stage": "done",
+    # re-read the machine's state now, after every fix (hub 2.78.4: was only a few), so its alerts clear as soon as
+    # Prometheus sees the new values instead of at the next nightly or hourly run
+    try:
+        A._ps(customer, machine, "foreach ($n in 'Monitoring inventory', 'Monitoring events', 'Monitoring backups') "
+                                 "{ Start-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue }")
+    except Exception:
+        pass
+    A.audit({"customer": customer, "machine": machine, "action": "fix", "fix": fix, "stage": "done", "params": params,
              "result": out[:500]})
     A.notify(f"Fix applied on {machine}: {title(fix, params)}",
              f"{user} ran '{title(fix, params)}' on {customer}/{machine}.\nResult:\n{out}")

@@ -15,6 +15,7 @@ Config: /etc/alert-assistant/remote.json, e.g.
 }
 """
 import json
+import logging
 import safefile
 import store
 import os
@@ -24,6 +25,8 @@ import time
 from datetime import datetime
 
 from common import esc, prom, send_email
+
+log = logging.getLogger("actions")
 
 CONF_FILE = os.environ.get("REMOTE_CONF", "/etc/alert-assistant/remote.json")
 STATE_DIR = os.environ.get("STATE_DIR", "/var/lib/alert-assistant")
@@ -225,11 +228,43 @@ def _ps(customer, machine, script):
         if code != 0:
             raise ActionError(f"{machine}: {clean_ps_error(err) or out or 'remote command failed'}"[:1500])
         return out
-    return _ps_winrm(customer, machine, script)
+    try:
+        return _ps_winrm(customer, machine, script)
+    except WinRMClosed as e:
+        # hub 2.78.5: say why, and put a Proxmox VM on the job channel through its host so the next try works
+        hint = agent_jobs.winrm_closed(customer, machine, getattr(e, "ip", ""))
+        if hint:
+            raise WinRMClosed(hint) from e
+        raise
+
+
+def port_open(ip, port, timeout=3.0):
+    """True if something answers on ip:port within the timeout (a quick check before WinRM, hub 2.71.0)."""
+    import socket
+    try:
+        socket.create_connection((ip, port), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+class WinRMClosed(ActionError):
+    """WinRM (port 5985) doesn't answer on the machine, so nothing was tried there."""
+
+
+def winrm_closed_msg(machine, ip):
+    return (f"{machine}: WinRM is off at {ip} (port 5985 doesn't answer). Turn it on at the PC (INSTALL-GUIDE Part AK). "
+            "A Windows VM on Proxmox is reached through its host instead once that host is set up on the hub (the "
+            "host's card on Overview) and the VM runs the QEMU guest agent.")
 
 
 def _ps_winrm(customer, machine, script):
     """Always over WinRM (setting up the job channel itself, and machines without an agent)."""
+    ip = machine_ip(customer, machine)
+    if not port_open(ip, 5985):
+        e = WinRMClosed(winrm_closed_msg(machine, ip))
+        e.ip = ip
+        raise e
     sess = _session(customer, machine)
     r = sess.run_ps(script) if len(script) <= INLINE_MAX else _run_long(sess, script)
     out, err = r.std_out.decode(errors="replace").strip(), r.std_err.decode(errors="replace").strip()
@@ -285,7 +320,7 @@ def start_update_job(customer, machine, mode, scope, reboot, user, quiet=False):
     task = f"Monitoring update job {job}"
     script = f"""
 $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File "C:\\ProgramData\\monitoring\\Invoke-UpdateJob.ps1" -JobId {job} -Mode {mode} -Scope {scope} -Reboot {reboot} -RequestedBy {re.sub(r'[^A-Za-z0-9._-]', '', user)}'
-$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3)
+$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName '{task}' -Action $a -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName '{task}'
 'started'
@@ -370,6 +405,51 @@ Register-ScheduledTask -TaskName 'Monitoring scheduled restart' -Action $a -Trig
     notify(f"Restart {('scheduled ' + when) if when != 'now' else 'started'} on {machine}",
            f"{user} requested a restart of {customer}/{machine} ({when}). Result: {out}")
     return out
+
+
+PLANNED_WAIT = 45 * 60      # hub 2.67.1: how long a machine the hub restarted may be down before it's a problem
+
+
+def planned_restart(customer, machine, now=None):
+    """hub 2.67.1: (why, until) when the hub itself is restarting this machine (a restart button, a scheduled restart,
+    or an update job that restarts after installing, e.g. a patch night), else None. Used to hold back its
+    'can't reach it' alerts until PLANNED_WAIT after the restart was due: if it isn't back by then, they're emailed."""
+    now = now or time.time()
+    host = str(machine or "").split(":")[0].upper()
+    try:
+        for j in _jobs()[::-1]:
+            if j.get("customer") != customer or str(j.get("machine", "")).split(":")[0].upper() != host:
+                continue
+            if j.get("mode") != "Install" or j.get("reboot") != "IfRequired" or now - j.get("started", 0) > 6 * 3600:
+                continue
+            if j.get("state") not in ("done", "failed"):
+                return (f"the hub is installing updates on it ({j.get('user', 'hub')}), and it restarts after them", now + PLANNED_WAIT)
+            if j.get("state") == "done" and now - (j.get("finished") or 0) < PLANNED_WAIT:
+                return (f"the hub installed updates on it and restarted it ({j.get('user', 'hub')})", (j.get("finished") or now) + PLANNED_WAIT)
+    except Exception:
+        log.exception("planned restart check (jobs) failed")
+    try:
+        for e in store.tail(AUDIT, 300):
+            if e.get("action") != "restart" or e.get("stage") != "requested" or e.get("customer") != customer \
+                    or str(e.get("machine", "")).split(":")[0].upper() != host:
+                continue
+            try:
+                t = datetime.fromisoformat(e["time"]).timestamp()
+            except (KeyError, ValueError):
+                continue
+            when = e.get("when", "now")
+            if when != "now" and HHMM_RE.match(when):
+                due = datetime.fromtimestamp(t).replace(hour=int(when[:2]), minute=int(when[3:5]), second=0)
+                due = due.timestamp() + (86400 if due.timestamp() < t else 0)
+            else:
+                due = t
+            if due - 300 <= now <= due + PLANNED_WAIT:
+                return (f"{e.get('user', 'someone')} restarted it from the hub", due + PLANNED_WAIT)
+            if now - t > 2 * 86400:
+                break
+    except Exception:
+        log.exception("planned restart check (audit) failed")
+    return None
 
 
 def cancel_restart(customer, machine, user):

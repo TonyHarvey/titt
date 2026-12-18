@@ -6,5 +6,7 @@ PathExists=/var/lib/alert-assistant/onboard/remote-request.json
 PathExists=/var/lib/alert-assistant/onboard/phone-request.json
 PathExists=/var/lib/alert-assistant/onboard/account-request.json
 PathExists=/var/lib/alert-assistant/onboard/notify-request.json
+PathExists=/var/lib/alert-assistant/onboard/nets-request.json
+PathExists=/var/lib/alert-assistant/onboard/pcvpn-request.json
 [Install]
 WantedBy=multi-user.target

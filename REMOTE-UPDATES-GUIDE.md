@@ -1,4 +1,10 @@
-# Remote updates & restarts: setup guide
+# Remote updates & restarts: setup guide (WinRM)
+
+> **Most customers don't need this any more.** Since hub 2.58.0 each PC's agent fetches its jobs from the hub over
+> the **job channel** ([docs/job-channel.md](docs/job-channel.md), INSTALL-GUIDE Part AP), so the hub needs no service
+> account, no Group Policy for WinRM and no way in. Updates, restarts and fixes are on each machine's **Fix it** tab
+> and **Customer > Patch nights**. This guide is how the first site was set up over WinRM, kept for customers that
+> still use "WinRM only" mode. Names and addresses in it are that site's.
 
 What you get: on **http://10.0.80.115:8080 → Updates & restarts** you pick a machine and can
 * **Scan** for missing updates, or **install** them (security/critical only, or all except drivers),

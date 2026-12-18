@@ -148,7 +148,7 @@ def maybe_run(labels):
     """Called for a firing alert. Returns (mode, fix_title, result_text_or_None)."""
     import fixes
     fx = fixes.for_alert(labels)
-    if not fx:
+    if not fx or fixes.recently_fixed(labels) is not None:     # just fixed: wait for the machine's next report
         return None, None, None
     fix, params, title, _ = fx
     m = mode(fix)

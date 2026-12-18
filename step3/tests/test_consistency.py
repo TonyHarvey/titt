@@ -432,6 +432,28 @@ card = W.pve_guests_cards(C)
 check("not answering" in card and "Mark the host as switched off on purpose" in card,
       "Overview: an unmarked host that's off is red and offers the setting right there")
 W.patch("prom", _wp)
+# hub 2.78.6: the guests card is titled with the host's name from "Proxmox and Linux hosts", not the pve job's own name
+def _n_prom(lin, pve=("pve-192.168.60.20",), nodes=()):
+    def f(q, at=None):
+        if q.startswith("up{") and 'job="pve"' in q:
+            return [({"customer": C, "instance": p, "job": "pve"}, 1.0) for p in pve]
+        if q.startswith("up{") and 'job="linux"' in q:
+            return [(dict(l, customer=C, job="linux"), 1.0) for l in lin]
+        if q.startswith("pve_node_info"):
+            return [({"customer": C, "instance": p, "name": n}, 1.0) for p, n in nodes]
+        if q.startswith("node_uname_info"):
+            return [({"customer": C, "instance": l["instance"], "nodename": l.get("nodename", "")}, 1.0) for l in lin]
+        return []
+    return f
+W.patch("prom", _n_prom([{"instance": "BWL-PROXMOX", "role": "proxmox-host", "ui": "https://192.168.60.20:8006"},
+                         {"instance": "web1:9100"}]))
+check(W.pve_host_names(C) == {"pve-192.168.60.20": "BWL-PROXMOX"}, "Proxmox guests card: host matched by its address")
+W.patch("prom", _n_prom([{"instance": "pvehome", "nodename": "pvehome"}, {"instance": "big", "nodename": "pve"}],
+                        pve=("pve-a", "pve-b"), nodes=(("pve-a", "pvehome"), ("pve-b", "pve"))))
+check(W.pve_host_names(C) == {"pve-a": "pvehome", "pve-b": "big"}, "Proxmox guests card: hosts matched by node name")
+W.patch("prom", _n_prom([{"instance": "web1:9100"}], pve=("pve2",)))
+check(W.pve_host_names(C) == {}, "Proxmox guests card: a plain Linux server is never taken for the Proxmox host")
+W.patch("prom", _wp)
 check(not expected_off.is_set(C, "PC1"), "unmarking the host: its guests alert as normal again")
 # Hyper-V: PC2 hosts VMs PC3 (a checked machine) and TEST01
 expected_off.set_(C, "PC2", True, "0", "test")

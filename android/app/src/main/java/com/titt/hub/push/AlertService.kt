@@ -82,15 +82,53 @@ class AlertService : Service() {
         val now = alerts.associateBy { it.str("fp") }
         val known = Store.knownAlerts
         val first = known.isEmpty() && Store.lastFp.isEmpty()
+        // hub 2.79.0: like the emails, an alert that is still waiting (its minute to be grouped into an incident, or a
+        // server the hub restarted) or is held back behind another problem isn't notified on its own. It stays
+        // "unknown", so it is notified later if it goes out by itself. Older hubs send neither, so nothing waits.
+        val ready = now.filterValues { it.str("wait").isEmpty() && it.str("held").isEmpty() }
         if (!first) {
-            for ((fp, a) in now) if (fp !in known) notifyAlert(a)
+            val fresh = ready.filterKeys { it !in known }.values
+            val (grouped, alone) = fresh.partition { it.obj("incident").str("id").isNotEmpty() }
+            alone.forEach { notifyAlert(it) }
+            // one notification per incident, as the hub sends one email for it
+            grouped.groupBy { it.obj("incident").str("id") }.forEach { (id, _) ->
+                notifyIncident(now.values.filter { it.obj("incident").str("id") == id })
+            }
             if (Store.notifyResolved) for (fp in known) if (fp !in now) notifyResolved(fp)
         }
-        Store.knownAlerts = now.keys
+        Store.knownAlerts = if (first) now.keys else (known intersect now.keys) + ready.keys
         // remember names so a "resolved" notification can say what cleared
         val p = getSharedPreferences("names", MODE_PRIVATE).edit()
         now.forEach { (fp, a) -> p.putString(fp, a.str("summary") + "|" + a.str("customer") + "|" + a.str("machine")) }
         p.apply()
+    }
+
+    /** An incident (several problems at one office at once): one notification naming the likely cause, opening its timeline. */
+    private fun notifyIncident(members: List<JsonObject>) {
+        if (members.isEmpty() || !canPost()) return
+        val inc = members.first().obj("incident")
+        val critical = members.any { it.str("severity") == "critical" }
+        if (!critical && !Store.notifyWarnings) return
+        val id = ("incident:" + inc.str("id")).hashCode()
+        val lines = members.sortedBy { it.str("held").isNotEmpty() }.take(8).joinToString("\n") { a ->
+            "• " + a.str("summary").ifEmpty { a.str("name") } + if (a.str("held").isNotEmpty()) " (behind: ${a.str("held")})" else ""
+        }
+        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(MainActivity.EXTRA_PATH, inc.str("path").ifEmpty { "/incident?id=" + inc.str("id") })
+        val open = PendingIntent.getActivity(this, id, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = NotificationCompat.Builder(this, if (critical) TittApp.CH_CRITICAL else TittApp.CH_WARNING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF14B8A6.toInt())
+            .setContentTitle(inc.str("title").ifEmpty { "Incident: ${members.size} problems at once" })
+            .setContentText("Likely cause: " + inc.str("cause"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Likely cause: ${inc.str("cause")}\n$lines"))
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(if (critical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)      // more alerts joining update it without buzzing again
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .addAction(0, "Open the timeline", open)
+        try { NotificationManagerCompat.from(this).notify(id, b.build()) } catch (_: SecurityException) { }
     }
 
     private fun canPost() = NotificationManagerCompat.from(this).areNotificationsEnabled()

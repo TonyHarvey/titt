@@ -160,10 +160,76 @@ groups:
         expr: monitoring_physical_disk_wear_percent >= 90
         for: 1h
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "{{ $labels.instance }}: SSD {{ $labels.disk }} has used {{ $value }}% of its rated life"
           description: "The SSD is near the end of its rated writes. Plan a replacement in the next few months and keep backups current."
+
+  # hub 2.64.0 / agent 1.8.1: the Disk health check's verdict as alerts. disk_health.verdict() holds the same rules and
+  # numbers (WEAR_WATCH, HOT_C, IO_ERRORS_REPLACE, RECENT_DAYS); tests/test_disk_verdict.py checks they agree, so the
+  # machine's badge, its alerts, the Health tab and the check never say different things. Replace = critical,
+  # repair / keep an eye on it = warning. (WindowsDiskFailing, WindowsDiskSmartWarning and SSDWornOut above are the
+  # other "replace" rules.)
+  - name: disk_verdict
+    rules:
+      - alert: DiskBadBlocks
+        expr: monitoring_disk_events_30d{event_id="7"} > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value | printf \"%.0f\" }} bad-block errors on its disk in 30 days"
+          description: "Windows logged disk event 7 (a bad block): part of the disk can't be read. Check the backup worked, then replace the disk. Run the Disk health check for details."
+
+      - alert: DiskIOErrors
+        expr: sum without (event_id) (monitoring_disk_events_30d{event_id=~"11|51"}) >= 20
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value | printf \"%.0f\" }} disk controller/paging errors in 30 days"
+          description: "Windows logged disk events 11/51 (the disk or its controller failed a read or write) 20+ times in 30 days. Check the backup worked and replace the disk (or its cable on a desktop)."
+
+      - alert: DiskUncorrectedErrors
+        expr: sum without (type) (monitoring_physical_disk_errors{type=~".*Uncorrected"}) > 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: disk {{ $labels.disk }} has {{ $value | printf \"%.0f\" }} read/write errors it couldn't correct"
+          description: "The disk's own counters show errors it couldn't correct, so some data may be damaged. Check the backup worked and replace the disk."
+
+      - alert: FileSystemErrors
+        expr: monitoring_filesystem_events_7d > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: NTFS file-system errors in the last 7 days"
+          description: "Run the Disk health check: if the disk itself is fine it offers 'Repair disk errors' (chkdsk /f at the next restart)."
+
+      - alert: DiskIORetries
+        expr: sum without (event_id) (monitoring_disk_events_7d{event_id=~"11|51|153"}) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value | printf \"%.0f\" }} disk I/O retries or errors in the last 7 days"
+          description: "Keep an eye on it. Event 153 means Windows retried a read or write and it then worked, so nothing was lost. Update the storage driver (Intel RST/VMD) and the disk's firmware, reseat its cable on a desktop, and make sure the backup works. It clears itself after 7 quiet days."
+
+      - alert: SSDWearHigh
+        expr: monitoring_physical_disk_wear_percent >= 75 and monitoring_physical_disk_wear_percent < 90
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: SSD {{ $labels.disk }} has used {{ $value }}% of its rated life"
+          description: "Keep an eye on it and plan a replacement when it gets near 90%."
+
+      - alert: DiskRunsHot
+        expr: monitoring_physical_disk_temperature_celsius >= 70
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: disk {{ $labels.disk }} is at {{ $value }}C"
+          description: "SSDs slow themselves down from about 70-80C. Check the PC's airflow and fans (dust), and that an M.2 SSD has its heatsink."
 
   # hub 2.23.0 / agent 1.4.0: wear trends, crashes
   - name: pc_health
@@ -763,6 +829,59 @@ groups:
         annotations:
           summary: "{{ $labels.customer }}: {{ $labels.instance }} {{ $labels.ifDescr }} has line errors ({{ $value | printf \"%.0f\" }} a minute)"
           description: "Damaged packets are arriving on the internet connection. Usually a cable, connector or modem problem, or a noisy line; report it to the provider if it persists."
+
+      # hub 2.67.0: managed switches (job snmp_switch, network/switches kit) and the phone system server (kind="voip")
+      - alert: SwitchUnreachable
+        expr: |
+          up{job="snmp_switch"} == 0
+          and on (customer, instance) (max_over_time(up{job="snmp_switch"}[7d]) == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }}: switch {{ $labels.instance }} isn't answering"
+          description: "The switch stopped answering the monitoring container. Every PC, phone and printer plugged into it is probably cut off too (the hub holds back their own alerts and lists them in one incident). Check its power and the cable from it towards the router."
+
+      - alert: SwitchPortFlapping
+        expr: |
+          changes(ifOperStatus{job="snmp_switch"}[1h]) > 6
+          and on (customer, instance, ifIndex) (ifAdminStatus{job="snmp_switch"} == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} port {{ $labels.ifName }} keeps dropping ({{ $value }} changes in an hour)"
+          description: "Whatever is plugged into this port keeps losing its connection. Usually a damaged cable or wall socket, a PC's network card going to sleep, or a failing phone or device. Customer > Network map shows what is on the port."
+
+      - alert: SwitchPortErrors
+        expr: |
+          (rate(ifInErrors{job="snmp_switch"}[15m]) + rate(ifOutErrors{job="snmp_switch"}[15m])) * 60 > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }}: {{ $labels.instance }} port {{ $labels.ifName }} has errors ({{ $value | printf \"%.0f\" }} a minute)"
+          description: "Damaged packets on this port: almost always the cable, the wall socket or patch lead, or a speed/duplex mismatch. Swap the patch lead first. Customer > Network map shows what is on the port."
+
+      - alert: PhoneSystemUnreachable
+        expr: max by (customer, site, instance) (max_over_time(probe_success{kind="voip"}[5m])) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: the phone system ({{ $labels.instance }}) isn't answering"
+          description: "The phone system's server hasn't answered for 5 minutes from this office. If the internet works, the provider's platform or the route to it is down: phones may show 'no service' or calls may fail. Check the provider's status page."
+
+      - alert: PhoneCallQualityPoor
+        expr: |
+          max by (customer, site, instance) (1000 * stddev_over_time(probe_icmp_duration_seconds{kind="voip", phase="rtt"}[10m])) > 30
+          or
+          max by (customer, site, instance) (100 * (1 - avg_over_time(probe_success{kind="voip"}[10m]))) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.customer }} {{ $labels.site }} office: calls are likely choppy (jitter or loss to {{ $labels.instance }}: {{ $value | printf \"%.0f\" }})"
+          description: "Delay to the phone system is uneven (jitter over 30 ms) or packets are lost (over 2%). Calls break up or sound robotic. Usually the internet line is full (a big upload or backup), Wi-Fi phones, or the line itself. Check the router's traffic, and give calls priority (DrayTek: Bandwidth Management >> Quality of Service, VoIP first)."
 
   # hub 2.15.0: APC UPS on USB, read by NUT on the Proxmox box (step4/customer/ups, INSTALL-GUIDE Part S)
   - name: ups

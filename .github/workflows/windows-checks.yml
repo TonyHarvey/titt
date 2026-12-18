@@ -1,15 +1,16 @@
 # The Windows side, on a real Windows machine (GitHub's windows-latest runner, thrown away after each run):
 #   1. every agent script parses in Windows PowerShell 5.1 (what PCs and servers have) and PowerShell 7;
 #   2. the job channel end-to-end test with the agent in Windows PowerShell 5.1, then PowerShell 7;
-#   3. Install-Monitoring.ps1 installed for real: exporter, firewall, SYSTEM tasks, textfile metrics, close WinRM.
+#   3. firewall exceptions from the hub: real rules added, listed and removed (test_firewall.py);
+#   4. Install-Monitoring.ps1 installed for real: exporter, firewall, SYSTEM tasks, textfile metrics, close WinRM.
 name: windows-checks
 on:
   pull_request:
-    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/windows/**",
+    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/test_firewall.py", "step3/tests/windows/**",
             ".github/workflows/windows-checks.yml"]
   push:
     branches-ignore: [main]
-    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/windows/**",
+    paths: ["step4/agent/**", "step3/app/**", "step3/tests/test_agent_channel.py", "step3/tests/test_firewall.py", "step3/tests/windows/**",
             ".github/workflows/windows-checks.yml"]
   workflow_dispatch:
 permissions:
@@ -19,6 +20,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   windows:
+    # Off unless the repo variable USE_ACTIONS is true (Settings > Secrets and variables > Actions > Variables),
+    # so nothing uses paid minutes by itself. Run workflow by hand still works. Without Actions: tools/release.sh.
+    if: vars.USE_ACTIONS == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -49,6 +53,11 @@ jobs:
           PWSH: pwsh.exe
           PYTHONUTF8: "1"
         run: python step3/tests/test_agent_channel.py
+
+      - name: Firewall exceptions, real Windows Firewall rules (Windows PowerShell 5.1)
+        env:
+          PYTHONUTF8: "1"
+        run: python step3/tests/test_firewall.py
 
       - name: Get promtool and the hub's close-WinRM script
         shell: pwsh

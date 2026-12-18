@@ -146,7 +146,10 @@ if (Test-Path "$PSScriptRoot\VERSION.txt") { Copy-Item -Force "$PSScriptRoot\VER
 $action   = New-ScheduledTaskAction -Execute "powershell.exe" `
             -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$base\Write-Inventory.ps1`" -OutDir `"$textDir`""
 $triggers = @((New-ScheduledTaskTrigger -Daily -At 3am), (New-ScheduledTaskTrigger -AtStartup))
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
+# -AllowStartIfOnBatteries / -DontStopIfGoingOnBatteries (agent 1.8.3): Windows skips tasks on battery by default, so a
+# laptop away from its charger stopped reporting ("monitoring scripts have stopped running")
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "Monitoring inventory" -Action $action -Trigger $triggers `
   -Settings $settings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName "Monitoring inventory"
@@ -157,7 +160,8 @@ Copy-Item -Force "$PSScriptRoot\Read-Minidump.ps1" "$base\Read-Minidump.ps1" -Er
 $evAction  = New-ScheduledTaskAction -Execute "powershell.exe" `
              -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$base\Write-Events.ps1`" -OutDir `"$textDir`""
 $evTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
-$evSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable -MultipleInstances IgnoreNew
+$evSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable -MultipleInstances IgnoreNew `
+              -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "Monitoring events" -Action $evAction -Trigger $evTrigger `
   -Settings $evSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName "Monitoring events"

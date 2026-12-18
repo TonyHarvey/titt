@@ -208,6 +208,20 @@ def customer_page(q, msg=""):
         h.append(demote(reports_page()))
     elif tab == "agents":
         try:
+            import site_setup
+            import site_ready
+            import onboard as _ob
+            h.append(site_ready.card(cust, CSRF))
+            h.append(__import__("extras").card(cust, CSRF, esc))
+            if _ob.status(cust).get("where") == "none":      # hub 2.74.0: no site box, PCs with their own VPN
+                import pc_vpn
+                h.append(pc_vpn.card(cust, CSRF, esc))
+            else:
+                h.append(site_setup.card(cust, CSRF))
+        except Exception as e:
+            logging.exception("site setup card failed")
+            h.append(f"<div class='notice err'>Site setup: {esc(e)}</div>")
+        try:
             import discovery
             h.append(discovery.card(cust, CSRF))
         except Exception as e:
@@ -231,6 +245,9 @@ def customer_page(q, msg=""):
             logging.exception("self-help card failed")
     elif tab == "remote":
         h.append(remote_tab(cust))
+    elif tab == "network":      # hub 2.67.0: site map, incidents, switches and the phone system
+        import web_network
+        h.append(web_network.network_tab(cust, CSRF, q))
     elif tab == "docs":
         import docs
         from urllib.parse import quote as _qt
@@ -299,15 +316,52 @@ def programs_rows(cust, inst, hid, name):
                f"<input type=hidden name=program value='{esc(n)}'><button class=sec style='min-height:30px;padding:3px 10px;font-size:13px'>Uninstall</button></form>")
         rows.append(f"<tr class=pr data-n='{esc(n.lower())}'><td>{esc(n)}"
                     + (f" <span class='badge warn' title='{esc(why_go)}'>suggest removing</span><div class=muted>{esc(why_go)}</div>" if why_go else "")
-                    + f"</td><td>{esc(', '.join(sorted(e['versions']))[:40])}</td><td class=muted>{esc(e['publisher'][:40])}</td><td>{act}</td></tr>")
+                    + f"</td><td data-l=Version>{esc(', '.join(sorted(e['versions']))[:40])}</td><td class=muted data-l=Publisher>{esc(e['publisher'][:40])}</td><td>{act}</td></tr>")
     return (f"<details{' open' if nsug else ''} style='margin-top:10px'><summary><b>Installed programs ({len(progs)})</b>"
             + (f" <span class='badge warn'>{nsug} suggested to remove</span>" if nsug else "") + "</summary>"
-            + _filter_box() + "<div style='overflow-x:auto;max-height:520px;overflow-y:auto'><table><tr><th>Program</th><th>Version</th><th>Publisher</th><th></th></tr>"
+            + _filter_box() + "<div style='overflow-x:auto;max-height:520px;overflow-y:auto'><table class=stack><tr class=h><th>Program</th><th>Version</th><th>Publisher</th><th></th></tr>"
             + "".join(rows) + "</table></div><p class=muted>"
             + (f"As of the machine's last inventory, {_ago(inv)} (it runs nightly, at startup and after an uninstall). " if inv else "")
             + "Uninstalls run silently as SYSTEM. Programs that can only be removed by "
             "clicking through their own uninstaller are reported, not forced. Monitoring, Sophos, RustDesk, WireGuard, runtimes, "
             "drivers and Windows parts are kept.</p></details>")
+
+
+def firewall_card(cust):
+    """Customer > All PCs: add a firewall exception to every PC at once, and what the hub has added (hub 2.70.0)."""
+    import firewall
+    from web_machine import firewall_form
+    hidc = f"<input type=hidden name=csrf value='{CSRF}'><input type=hidden name=c value='{esc(cust)}'>"
+    try:
+        have = firewall.added(cust)
+    except Exception:
+        have = {}
+    sm = "min-height:30px;padding:3px 10px;font-size:13px"
+    trs = []
+    for n in sorted(have, key=str.lower):
+        e = have[n]
+        ms = sorted(m.split(":")[0] for m in e["machines"])
+        conf = f"Remove the firewall exception '{n}' from every PC that's on now?"
+        try:
+            what = firewall.describe(e)
+        except Exception:
+            what = ""
+        trs.append(f"<tr><td><b>{esc(n)}</b><div class=muted>{esc(what)}</div>"
+                   + (f"<div class=muted>{esc(e.get('why', ''))}</div>" if e.get("why") else "")
+                   + f"</td><td data-l=On>{esc(', '.join(ms[:8]) + (f' and {len(ms) - 8} more' if len(ms) > 8 else ''))}</td>"
+                   f"<td><form method=post action=/actions/firewall-all style='display:inline' onsubmit=\"return confirm({_js(conf)})\">{hidc}"
+                   f"<input type=hidden name=back value=pcs><input type=hidden name=op value=remove><input type=hidden name=servers value=1>"
+                   f"<input type=hidden name=rule value='{esc(n)}'><button class=sec style='{sm}'>Remove from all</button></form></td></tr>")
+    table = ("<div style='overflow-x:auto'><table class=stack><tr class=h><th>Exception</th><th>On</th><th></th></tr>"
+             + "".join(trs) + "</table></div>") if trs else "<p class=muted>The hub hasn't added any firewall exceptions here yet.</p>"
+    extra = "<label class=chk style='align-self:center'><input type=checkbox name=servers value=1> Servers too</label>"
+    return (f"<div class=card id=firewall><h2>Firewall exceptions</h2><p class=muted>People without admin rights can't allow a "
+            "program through Windows Firewall. Add the exception here for every PC that's on (one at a time), or from a "
+            "machine's Fix it tab for just that one, where you also see the programs Windows is blocking.</p>" + table
+            + "<details style='margin-top:10px'><summary><b>Add an exception to every PC</b></summary>"
+            + firewall_form(hidc, "pcs", "the PC", action="/actions/firewall-all", extra=extra, heading=False)
+            + "<p class=muted>PCs that are off are listed in the result: add it from their Fix it tab later. The same name again "
+            "replaces the exception. Remote Desktop, file sharing, WinRM, SSH and SQL Server are never opened to 'Anywhere'.</p></details></div>")
 
 
 def programs_card(cust):
@@ -338,14 +392,14 @@ def programs_card(cust):
         allm = " ".join(pcs + srvs).lower()
         return (f"<tr class=pr data-n='{esc(n.lower() + ' ' + allm)}' title='{esc(', '.join(pcs + srvs))}'><td>{esc(n)}<div class=muted>{esc(e['publisher'][:50])}</div>"
                 + (f"<div class=muted><span class='badge warn'>suggest removing</span> {esc(why_go)}</div>" if why_go else "")
-                + f"</td><td>{where}</td><td>{act}</td></tr>")
+                + f"</td><td data-l=On>{where}</td><td>{act}</td></tr>")
     sug = sorted(n for n in progs if software.suggestion(n) and not software.protected(n))
-    top = ("<p>Suggested to remove:</p><div style='overflow-x:auto'><table><tr><th>Program</th><th>On</th><th></th></tr>"
+    top = ("<p>Suggested to remove:</p><div style='overflow-x:auto'><table class=stack><tr class=h><th>Program</th><th>On</th><th></th></tr>"
            + "".join(row(n, progs[n]) for n in sug) + "</table></div>") if sug else "<p>Nothing on the PCs looks worth removing.</p>"
     allp = "".join(row(n, progs[n]) for n in sorted(progs, key=str.lower) if not n.startswith(__import__("docs").NOISE_SW))
     return (f"<div class=card id=programs><h2>Installed programs</h2>{top}"
             f"<details style='margin-top:10px'><summary><b>All programs ({len(progs)})</b></summary>{_filter_box('Filter by program or machine')}"
-            f"<div style='overflow-x:auto;max-height:560px;overflow-y:auto'><table><tr><th>Program</th><th>On</th><th></th></tr>{allp}</table></div></details>"
+            f"<div style='overflow-x:auto;max-height:560px;overflow-y:auto'><table class=stack><tr class=h><th>Program</th><th>On</th><th></th></tr>{allp}</table></div></details>"
             "<p class=muted>Uninstalls run silently as SYSTEM, one PC at a time. Servers are left out here (use the server's Fix it tab). "
             "The hub keeps the monitoring, Sophos, RustDesk, WireGuard, runtimes, drivers and Windows parts.</p></div>")
 
@@ -356,7 +410,7 @@ def pcs_tab(cust):
             "(the BIOS setting still has to be done by hand).</p>"
             f"<form method=post action=/actions/wol-all><input type=hidden name=c value='{esc(cust)}'><input type=hidden name=back value=pcs>"
             f"<input type=hidden name=csrf value='{CSRF}'><button class=sec>Set up Wake-on-LAN on all PCs</button></form></div>"
-            + _power_use(cust) + programs_card(cust) + power_card(cust) + cpu_temp_card(cust) + slim_card(cust)
+            + _power_use(cust) + programs_card(cust) + firewall_card(cust) + power_card(cust) + cpu_temp_card(cust) + slim_card(cust)
             + eventlogs_card(cust))
 
 

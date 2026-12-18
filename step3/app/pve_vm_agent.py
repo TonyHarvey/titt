@@ -183,13 +183,15 @@ def explain(log):
     return msg[:500]
 
 
-def install_one(cust, host, vmid, pip, user):
-    """Install the agent in one VM. Returns a one-line result; raises PU.PveError / A.ActionError."""
+def install_one(cust, host, vmid, pip, user, fix="deploy-agent", join=None):
+    """Install (or update: fix="update-agent") the agent in one VM. Returns a one-line result; raises PU.PveError /
+    A.ActionError."""
     import agent_update
     import discovery
     c = PU._conf_or_fail(cust, host)
     url, sha, ver = agent_update._direct()        # fresh each time: the download link lasts about 5 minutes
-    out = PU._ssh(c, f"vm-agent {vmid} {pip} {sha} {ver} {url}", 1100)
+    extra = (" " + " ".join(join)) if join else ""      # (hub url, pin, customer, token): join the job channel (script 7)
+    out = PU._ssh(c, f"vm-agent {vmid} {pip} {sha} {ver} {url}{extra}", 1100)
     if "\nEND" not in out:
         raise PU.PveError("The host stopped answering part-way through.")
     r = parse(out)
@@ -211,11 +213,15 @@ def install_one(cust, host, vmid, pip, user):
         def add(s):
             s.setdefault("added", {})[name] = {"job": "windows", "address": ip, "role": role, "ip": ip, "at": time.time(),
                                               "by": user, "via": f"proxmox {host} VM {vmid}"}
+            s.get("removed", {}).pop(name, None)
             s.get("uninstalled", {}).pop(name, None)
         discovery._upd(cust, add)
         after = discovery._after_add(cust, name, ip, "windows", role)
-    A.audit({"customer": cust, "machine": name, "action": "fix", "fix": "deploy-agent", "stage": "done", "user": user,
+    A.audit({"customer": cust, "machine": name, "action": "fix", "fix": fix, "stage": "done", "user": user,
              "result": f"via Proxmox {host} VM {vmid} (QEMU guest agent), {r['os'] or 'Windows'}, {ip or 'no address'}"})
+    if fix == "update-agent":
+        return name, (f"{name}: agent updated to {ver} through Proxmox {host} (VM {vmid})."
+                      + (" It has joined the job channel (approve it on this card if asked)." if join else ""))
     return name, f"{name}: agent {ver} installed. {after}"
 
 
@@ -268,6 +274,162 @@ def install(cust, host, ids, pip, user):
     n = len(want)
     return (f"Installing the agent in {n} Windows VM{'s' if n != 1 else ''} on {host}, one at a time (a few minutes each). "
             "This card shows the progress; refresh to update it.")
+
+
+# ------------------------------------------------------------------ updates (hub 2.71.0)
+# A VM the hub put the agent in through the guest agent usually has WinRM off, and a workgroup VM has no domain account,
+# so "Update all agents" couldn't reach it ("port 5985 ... Max retries exceeded"). The same host route updates it:
+# Install-Monitoring.ps1 over an existing agent is an upgrade, and keeps its job channel set-up if it has one.
+def has_hosts(cust):
+    """True when a Proxmox host of this customer is set up on the hub (checked before any slower address lookup)."""
+    return any(k.split("|", 1)[0] == cust for k in PU._load(PU.CONF))
+
+
+def find_vm(cust, machine, ip=""):
+    """(host, vmid) of the running Windows VM on one of the customer's Proxmox hosts (script 4+) whose computer name, or
+    address, is this machine's; None if it isn't one."""
+    name = (machine or "").split(":")[0].upper()
+    hit = None
+    for k, c in PU._load(PU.CONF).items():
+        cu, host = k.split("|", 1)
+        if cu != cust:
+            continue
+        r = PU.results(cust, host)
+        if int(r.get("script") or c.get("script") or 0) < 4:
+            continue
+        for i, v in (r.get("vms") or {}).items():
+            # hub 2.78.2: not the cached running/stopped state: the VM list is refreshed every 6 hours, so a VM started
+            # since then was skipped. The host checks the guest agent answers before it runs anything.
+            if not PU.is_windows(v.get("os")):
+                continue
+            if (v.get("host") or "").upper() == name:
+                return host, i
+            if ip and ip in (v.get("ips") or []) and not hit:
+                hit = (host, i)
+    return hit
+
+
+JOIN_VER = 7     # host script version whose vm-agent can also join the job channel
+
+
+def _join_ready(cust, host):
+    """True once the host's script can join VMs to the job channel; updates the script (6+) when it's older."""
+    c = PU._conf_or_fail(cust, host)
+    if int(PU.results(cust, host).get("script") or c.get("script") or 0) < JOIN_VER:
+        try:
+            PU.self_update(cust, host)
+        except Exception as e:
+            log.warning("host script update on %s: %s", host, e)
+    return int(PU.results(cust, host).get("script") or c.get("script") or 0) >= JOIN_VER
+
+
+def why_not(cust, machine):
+    """Why find_vm didn't match this machine to a VM, in a few words for the result line (hub 2.71.2); "" if no
+    Proxmox host is set up for this customer."""
+    hosts, old, blind = [], [], []
+    for k, c in PU._load(PU.CONF).items():
+        cu, host = k.split("|", 1)
+        if cu != cust:
+            continue
+        hosts.append(host)
+        r = PU.results(cust, host)
+        if int(r.get("script") or c.get("script") or 0) < 4:
+            old.append(host)
+        blind += [f"{host} VM {i}" for i, v in sorted((r.get("vms") or {}).items(), key=lambda x: int(x[0]))
+                  if PU.is_windows(v.get("os")) and v.get("status") == "running" and not v.get("host")]
+    if not hosts:
+        return ""
+    name, ip = (machine or "").split(":")[0].upper(), ""
+    try:
+        ip = A.machine_ip(cust, machine)
+    except Exception:
+        pass
+    for k, c in PU._load(PU.CONF).items():          # hub 2.78.2: a VM that matches but isn't set up as Windows
+        cu, host = k.split("|", 1)
+        if cu != cust:
+            continue
+        for i, v in (PU.results(cust, host).get("vms") or {}).items():
+            if ((v.get("host") or "").upper() == name or (ip and ip in (v.get("ips") or []))) and not PU.is_windows(v.get("os")):
+                return (f"{host} VM {i} looks like it, but Proxmox has its OS type as '{v.get('os') or '?'}', not Windows. "
+                        "Set Options > OS Type to the Windows version, then press Check now on the host's card")
+    if blind:
+        return ("no Proxmox VM answered to that name. These running Windows VMs don't report their computer name, so "
+                f"the hub can't tell which is which: {', '.join(blind[:6])}. Install the QEMU guest agent in them and "
+                "tick the VM's Options > QEMU Guest Agent")
+    if old:
+        return f"no Proxmox VM answered to that name ({', '.join(old)} runs an old TITT script: paste it again)"
+    ages = []
+    for h in hosts:
+        at = PU.results(cust, h).get("at") or 0
+        ages.append(f"{h} {int((time.time() - at) // 3600)}h ago" if at else f"{h} never")
+    return (f"no Windows VM with that name or address on {', '.join(hosts)} (VM lists last read: {', '.join(ages)}; "
+            "press Check now on a host's card to refresh it). If it's on another host, set that host up on the hub")
+
+
+def update(cust, vms, user, join=None, on_done=None):
+    """Update the agent in these VMs through their Proxmox hosts, in the background, one at a time per host.
+    vms = [(machine, host, vmid)]. join = (hub url, pin, customer, token) also puts them on the job channel (hub 2.71.2).
+    on_done(machine, ok, msg) is called after each one. Returns {machine: one-line result}."""
+    pip, _ = prom_ip(cust)
+    out = {}
+    if join:
+        ready = {}
+        for m, host, i in vms:
+            if host not in ready:
+                ready[host] = _join_ready(cust, host)
+        late = [(m, h, i) for m, h, i in vms if not ready[h]]
+        for m, h, _ in late:
+            out[m] = (f"{m}: is a VM on {h}, but that host runs an old TITT script that can't join VMs to the job channel. "
+                      "Paste the host script again from the host's card (Overview), then try again.")
+        vms = [v for v in vms if v not in late]
+        if not vms:
+            return out
+    if not _valid_ip(pip):
+        return {m: (f"{m}: is a Proxmox VM, but the hub doesn't know this site's Prometheus address yet. Install the agent "
+                    f"in a VM once from the host's card (Overview), which saves it.") for m, _, _ in vms}
+    try:
+        import agent_update
+        agent_update._direct()            # fail now, on the page, if GitHub isn't set up
+    except A.ActionError as e:
+        return {m: f"{m}: {e}" for m, _, _ in vms}
+    by_host = {}
+    for m, host, i in vms:
+        by_host.setdefault(host, []).append((m, i))
+    for host, items in by_host.items():
+        k = PU.hkey(cust, host)
+        with _lock:
+            if k in _busy:
+                out.update({m: f"{m}: skipped (the hub is already installing the agent in {host}'s VMs; try again shortly)"
+                            for m, _ in items})
+                continue
+            _busy.add(k)
+        for m, i in items:
+            _set(cust, host, i, state="queued", msg="", user=user, update=True)
+            out[m] = f"{m}: started through Proxmox {host} (WinRM is off there)"
+            if join:
+                out[m] = f"{m}: setting up through Proxmox {host} (WinRM is off there)"
+
+        def run(host=host, items=items, k=k):
+            try:
+                for m, i in items:
+                    _set(cust, host, i, state="running", msg="")
+                    try:
+                        name, msg = install_one(cust, host, i, pip, user, fix="update-agent", join=join)
+                        _set(cust, host, i, state="done", msg=msg, name=name)
+                        if on_done:
+                            on_done(m, True, msg)
+                    except Exception as e:
+                        if on_done:
+                            on_done(m, False, str(e))
+                        log.warning("agent update in VM %s on %s: %s", i, host, e)
+                        _set(cust, host, i, state="failed", msg=str(e)[:500])
+                        A.audit({"customer": cust, "machine": m, "action": "fix", "fix": "update-agent", "stage": "failed",
+                                 "user": user, "result": f"via Proxmox {host} VM {i}: {str(e)[:280]}"})
+            finally:
+                with _lock:
+                    _busy.discard(k)
+        threading.Thread(target=run, daemon=True, name=f"vm-agent-update-{host}").start()
+    return out
 
 
 # ------------------------------------------------------------------ page bits

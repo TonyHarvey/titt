@@ -16,8 +16,12 @@ SITE="$HERE/../site"
 [ -f /etc/prometheus/prometheus.yml ] || { echo "No /etc/prometheus/prometheus.yml here. Run this on the Prometheus container."; exit 1; }
 
 apt-get update -qq && apt-get install -y -qq python3-venv python3-yaml curl >/dev/null
-printf "Proxmox host IP address: "; read -r PVE
-printf "Name to show in the hub [%s]: " "pve-$PVE"; read -r NAME; NAME=${NAME:-pve-$PVE}
+# hub 2.71.0: the hub's site installer runs this without questions (PVE_ADDR, PVE_NAME, PVE_TOKEN_VALUE set)
+if [ -n "${PVE_ADDR:-}" ]; then PVE=$PVE_ADDR; NAME=${PVE_NAME:-pve-$PVE}
+else
+  printf "Proxmox host IP address: "; read -r PVE
+  printf "Name to show in the hub [%s]: " "pve-$PVE"; read -r NAME; NAME=${NAME:-pve-$PVE}
+fi
 case "$NAME" in *[!A-Za-z0-9._-]*) echo "Use letters, digits, - . _ only"; exit 1;; esac
 # Which token (module in pve.yml) this host uses (hub 2.47.3). The first host uses "default", as before. Each further
 # standalone Proxmox host has its own token (made on that host), kept as its own module named after the host.
@@ -31,11 +35,13 @@ elif [ -n "$(ls /etc/prometheus/targets-pve/*.yml 2>/dev/null)" ]; then
 fi
 hasmod() { [ -f /etc/prometheus/pve.yml ] && python3 -c 'import sys,yaml; c=yaml.safe_load(open("/etc/prometheus/pve.yml")) or {}; sys.exit(0 if (c.get(sys.argv[1]) or {}).get("token_value") else 1)' "$1" 2>/dev/null; }
 NEWTOK=1
-if hasmod "$MOD"; then
+if [ -n "${PVE_TOKEN_VALUE:-}" ]; then
+  TID=${PVE_TOKEN_ID:-monitoring@pve!titt}; TUSER=${TID%%!*}; TNAME=${TID#*!}; TVAL=$PVE_TOKEN_VALUE
+elif hasmod "$MOD"; then
   printf "Keep the API token already saved for this host? [Y/n]: "; read -r KEEP
   case "$KEEP" in n|N) ;; *) NEWTOK=0 ;; esac
 fi
-if [ "$NEWTOK" = 1 ]; then
+if [ "$NEWTOK" = 1 ] && [ -z "${PVE_TOKEN_VALUE:-}" ]; then
   [ "$MOD" = default ] || echo "   (Use the token you made on $PVE itself, not the one from the first host.)"
   printf "Token ID [monitoring@pve!exporter]: "; read -r TID; TID=${TID:-monitoring@pve!exporter}
   printf "Token value (hidden): "; stty -echo 2>/dev/null; read -r TVAL; stty echo 2>/dev/null; echo

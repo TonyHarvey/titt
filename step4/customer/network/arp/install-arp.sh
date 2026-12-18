@@ -12,7 +12,9 @@ systemctl is-active --quiet snmp_exporter || { journalctl -u snmp_exporter -n 20
 if ! grep -q 'job_name: "snmp_arp"' /etc/prometheus/prometheus.yml; then
   cp /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.bak-arp
   # insert right under "scrape_configs:" (remote_write may follow the jobs, so don't just append)
-  awk -v f="$HERE/prometheus-arp-job.yml" '{print} /^scrape_configs:/ && !d {while ((getline l < f) > 0) print l; d=1}' \
+  # match the jobs' indent in this prometheus.yml (some list them at column 0, the kit at 2 spaces)
+  IND=$(grep -m1 -E '^ *- job_name' /etc/prometheus/prometheus.yml.bak-arp | sed 's/- job_name.*//'); sed "s/^  /$IND/" "$HERE/prometheus-arp-job.yml" > /tmp/titt-job.yml
+  awk -v f="/tmp/titt-job.yml" '{print} /^scrape_configs:/ && !d {while ((getline l < f) > 0) print l; d=1}' \
     /etc/prometheus/prometheus.yml.bak-arp > /etc/prometheus/prometheus.yml
 fi
 if ! promtool check config /etc/prometheus/prometheus.yml >/dev/null; then

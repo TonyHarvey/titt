@@ -33,6 +33,15 @@ def main(force=False):
         except Exception:
             log.exception("device scan %s failed", cust)
             rc = 1
+    import sitemap
+    for cust in customers():      # hub 2.67.0: remember which switch port each device is on (held-back alerts, moves)
+        try:
+            m = sitemap.build(cust, fresh=True)
+            if m.get("has_switches"):
+                log.info("site map %s: %d switch(es)", cust, sum(len(s["switches"]) for s in m["sites"].values()))
+        except Exception:
+            log.exception("site map %s failed", cust)
+            rc = 1
     import pcdiag
     for cust in customers():
         try:
@@ -104,6 +113,13 @@ def main(force=False):
             log.info("fix check %s", line)
     except Exception:
         log.exception("fix checks failed")
+    # hub 2.69.0: renamed machines / new addresses, and the site helper on sites without one
+    try:
+        import site_setup
+        for line in site_setup.tick():
+            log.info("site setup %s", line)
+    except Exception:
+        log.exception("site setup failed")
     # hub 2.46.0: updates inside Proxmox containers, every 6 hours (last: a check can take a few minutes)
     try:
         import pve_updates

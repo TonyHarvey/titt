@@ -5,6 +5,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 echo ">> Upgrading hub to $(cat "$HERE/VERSION")"
 cp "$HERE"/app/*.py /opt/alert-assistant/app/
 cp "$HERE"/app/*.ps1 /opt/alert-assistant/app/ 2>/dev/null || true      # hub 2.58.0: TITT-Agent.ps1 (job channel)
+cp "$HERE"/app/site-kit.tar.gz /opt/alert-assistant/app/ 2>/dev/null || true  # hub 2.71.0: site kit for the site installer
 # hub 2.41.2: bundled fonts for the TITT look (served by the hub itself, no internet needed)
 mkdir -p /opt/alert-assistant/app/fonts && cp "$HERE"/app/fonts/* /opt/alert-assistant/app/fonts/
 # hub 2.33.0: QR code for two-factor sign-in (optional: without it the key is shown as text)

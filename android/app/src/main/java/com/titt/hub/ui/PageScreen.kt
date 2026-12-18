@@ -54,14 +54,32 @@ fun PageScreen(startPath: String, onBack: (() -> Unit)?, fallbackTitle: String =
         loading = true
         try {
             val p = Hub.get("/page", mapOf("path" to path))
-            if (p.str("error").isNotEmpty()) err = p.str("error") else { page = p; err = null }
+            when {
+                p.str("error").isNotEmpty() -> err = p.str("error")
+                // a link that turned out to be a file (a set-up .cmd, a script): download it rather than show an empty page
+                p.str("file") == "true" -> { router.download(path); err = null; if (page == null) onBack?.invoke() }
+                else -> {
+                    page = p; err = null
+                    // hub 2.79.0: a page that moved on (Live check's running job) is reloaded at its new address, so a
+                    // reload doesn't start the same check again
+                    val moved = p.str("path")
+                    if (moved.isNotEmpty() && moved != path && p.str("refresh").isNotEmpty()) path = moved
+                }
+            }
         } catch (e: HubError) { err = e.message }
         loading = false
     }
-    // A page with something running (a disk scan) asks to be reloaded until it's done, like the web page does.
+    // A page with something running (a disk scan, a network test, Live check, Add a customer's steps) asks to be
+    // reloaded until it's done, like the web page does; "next" is where it goes once the wait is over (health test).
     val again = (page?.get("refresh") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
     LaunchedEffect(page, again) {
-        if (again > 0) { kotlinx.coroutines.delay(again * 1000); if (!busy) tick++ }
+        if (again > 0) {
+            kotlinx.coroutines.delay(again * 1000)
+            if (!busy) {
+                val next = page?.str("next").orEmpty()
+                if (next.startsWith("/")) path = next.substringBefore("#") else tick++
+            }
+        }
     }
     // Tabs and links to another tab of the same page swap in place; anything else opens a new screen.
     val local = Router(

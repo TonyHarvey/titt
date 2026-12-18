@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -36,6 +37,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +72,7 @@ import com.titt.hub.data.bool
 import com.titt.hub.data.num
 import com.titt.hub.data.obj
 import com.titt.hub.data.str
+import com.titt.hub.data.strs
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
@@ -261,7 +265,13 @@ private fun HubTable(b: JsonObject, submit: Submit, busy: Boolean) {
     val head = (b["head"] as? JsonArray)?.map { it.toString().trim('"') } ?: emptyList()
     val rows = (b["rows"] as? JsonArray)?.mapNotNull { it as? JsonArray } ?: emptyList()
     var showAll by remember { mutableStateOf(false) }
-    val shown = if (showAll) rows else rows.take(40)
+    // hub 2.79.0: the web page's "Filter by name" box over a long list (installed programs)
+    var find by remember { mutableStateOf("") }
+    val hasFilter = b.str("filter").isNotEmpty()
+    val kept = if (!hasFilter || find.isBlank()) rows else rows.filter { r -> r.toString().contains(find.trim(), ignoreCase = true) }
+    val shown = if (showAll || find.isNotBlank()) kept else kept.take(40)
+    if (hasFilter) TittTextField(find, { find = it }, placeholder = { Text(b.str("filter")) }, singleLine = true,
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) }, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
     Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))) {
         shown.forEachIndexed { i, cells ->
             if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -275,8 +285,8 @@ private fun HubTable(b: JsonObject, submit: Submit, busy: Boolean) {
                 }
             }
         }
-        if (rows.size > shown.size) TextButton(onClick = { showAll = true }) { Text("Show all ${rows.size}") }
-        if (rows.isEmpty()) Empty("Nothing here.")
+        if (kept.size > shown.size) TextButton(onClick = { showAll = true }) { Text("Show all ${kept.size}") }
+        if (rows.isEmpty()) Empty("Nothing here.") else if (kept.isEmpty()) Empty("Nothing matches.")
     }
 }
 
@@ -303,6 +313,10 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
         val all = mutableMapOf<String, String>()
         f.obj("hidden").forEach { (k, v) -> all[k] = (v as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "" }
         all.putAll(values)
+        fields.forEach { x ->
+            val sh = x.obj("show")
+            if (sh.str("field").isNotEmpty() && (values[sh.str("field")] ?: "") !in sh.strs("values")) all.remove(x.str("name"))
+        }
         if (btn.str("name").isNotEmpty()) all[btn.str("name")] = btn.str("value")
         submit(f.str("action"), f.str("method"), all)
     }
@@ -310,6 +324,10 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
         fields.forEach { x ->
             val n = x.str("name")
             val label = x.str("label").ifEmpty { x.str("placeholder") }.ifEmpty { n }
+            // hub 2.79.0: a part the web page shows only for some choices (Firewall exceptions: a program's path only
+            // for "A program"). Hidden parts keep their value out of the form, as a browser's hidden part would not.
+            val show = x.obj("show")
+            if (show.str("field").isNotEmpty() && (values[show.str("field")] ?: "") !in show.strs("values")) return@forEach
             when (x.str("type")) {
                 "info" -> Spans(x.arr("spans"))
                 "hidden" -> {}
@@ -318,8 +336,29 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
                     Checkbox(checked = values.containsKey(n), onCheckedChange = { if (it) { values[n] = x.str("on") } else { values.remove(n) } })
                     Text(label, style = MaterialTheme.typography.bodyMedium)
                 }
-                "select" -> Select(label, x.arr("options"), values[n] ?: "") { values[n] = it }
-                "radio" -> Column {
+                "select" -> Select(label, x.arr("options"), values[n] ?: "") {
+                    values[n] = it
+                    // a picker that sends its form as soon as it changes on the web page (customer pickers)
+                    if (x.bool("autosubmit") && it != x.str("value")) send(f.arr("buttons").firstOrNull() ?: JsonObject(emptyMap()))
+                }
+                "radio" -> if (x.arr("options").any { it.str("sub").isNotEmpty() }) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // hub 2.79.0: choices drawn as cards on the web page (Add a customer: where the site box goes)
+                    if (label.isNotEmpty() && label != n) Muted(label)
+                    x.arr("options").forEach { o ->
+                        val on = values[n] == o.str("value")
+                        val off = o.bool("disabled")
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .border(if (on) 2.dp else 1.dp, if (on) Titt.Teal else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !off) { values[n] = o.str("value") }.padding(10.dp),
+                            verticalAlignment = Alignment.Top) {
+                            RadioButton(selected = on, onClick = { values[n] = o.str("value") }, enabled = !off)
+                            Column(Modifier.weight(1f).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(o.str("label").ifEmpty { o.str("value") }, style = MaterialTheme.typography.titleSmall)
+                                if (o.str("sub").isNotEmpty()) Muted(o.str("sub"))
+                            }
+                        }
+                    }
+                } else Column {
                     if (label.isNotEmpty() && label != n) Muted(label)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         x.arr("options").forEach { o -> FilterChip(selected = values[n] == o.str("value"), onClick = { values[n] = o.str("value") }, label = { Text(o.str("label").ifEmpty { o.str("value") }) }) }
@@ -327,7 +366,9 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
                 }
                 "textarea" -> TittTextField(values[n] ?: "", { values[n] = it }, label = { Text(label) }, minLines = 3, modifier = Modifier.fillMaxWidth())
                 "file" -> Muted("Choosing a file to upload works on the web page only.")
-                else -> {
+                else -> if (x.strs("suggest").isNotEmpty()) {
+                    Suggest(label, x.strs("suggest"), values[n] ?: "") { values[n] = it }
+                } else {
                     val kb = when (x.str("type")) { "number" -> KeyboardType.Number; "password" -> KeyboardType.Password; "email" -> KeyboardType.Email; "url" -> KeyboardType.Uri; else -> KeyboardType.Text }
                     TittTextField(values[n] ?: "", { values[n] = it }, label = { Text(label) }, singleLine = true,
                         placeholder = if (x.str("placeholder").isNotEmpty() && x.str("placeholder") != label) ({ Text(x.str("placeholder")) }) else null,
@@ -336,7 +377,8 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
                 }
             }
         }
-        if (!upload) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val auto = fields.any { it.bool("autosubmit") } && f.arr("buttons").let { b -> b.size == 1 && b[0].str("label") == "Submit" }
+        if (!upload && !auto) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             f.arr("buttons").forEach { btn ->
                 val go: () -> Unit = { if (btn.str("confirm").isNotEmpty() || f.str("confirm").isNotEmpty()) { confirm = btn } else { send(btn) } }
                 when {
@@ -353,6 +395,22 @@ private fun HubForm(f: JsonObject, submit: Submit, busy: Boolean) {
             text = { Text(btn.str("confirm").ifEmpty { f.str("confirm") }) },
             confirmButton = { Button(onClick = { confirm = null; send(btn) }, colors = if (btn.bool("danger")) ButtonDefaults.buttonColors(containerColor = Titt.Bad) else ButtonDefaults.buttonColors()) { Text("Yes, go ahead") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+}
+
+/** A text box with the hub's suggestions (a datalist on the web page): type, or pick one of the matches. */
+@Composable
+private fun Suggest(label: String, options: List<String>, value: String, onChange: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val matches = options.filter { value.isBlank() || it.contains(value.trim(), ignoreCase = true) }.take(12)
+    Column {
+        TittTextField(value, { onChange(it); open = true }, label = { Text(label) }, singleLine = true,
+            trailingIcon = { IconButton(onClick = { open = !open }) { Icon(Icons.Filled.ArrowDropDown, contentDescription = "Suggestions") } },
+            modifier = Modifier.fillMaxWidth())
+        DropdownMenu(expanded = open && matches.isNotEmpty() && !(matches.size == 1 && matches[0] == value), onDismissRequest = { open = false },
+            properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
+            matches.forEach { o -> DropdownMenuItem(text = { Text(o) }, onClick = { onChange(o); open = false }) }
+        }
     }
 }
 

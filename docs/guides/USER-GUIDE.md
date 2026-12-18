@@ -83,6 +83,21 @@ Agents on the PCs update themselves from **Customer > Agents**.
 
 The **TITT** app shows the same Today, Overview and machine pages, and buzzes you for critical alerts. See Step 9 of the [install guide](INSTALL.md).
 
+## 10. When it's more than one PC: incidents and the network
+
+When several alerts start together at one office (a switch, the internet line or a host goes down), TITT sends **one** email and one phone notification for the lot, naming the likely cause. Open **the timeline** from the email, Today or Alerts to see what happened in order. Machines behind the broken part are listed under it instead of emailing you one by one.
+
+**Customer > Network** shows the office's router, switches and every port with what's plugged into it. On a PC's **Health** tab, **Test the network from this PC** checks its cable or Wi-Fi, the router, internet, DNS and the domain controllers in about a minute.
+
+## 11. More tabs on a machine
+
+| Tab | Use it to |
+|---|---|
+| **Performance** | See CPU, memory, disk and network graphs for the last hour to 30 days, or press **Live** to watch it second by second. **Save** keeps a recording to compare later |
+| **Disk space** | See what's filling a drive (a map of folders and files) and what you can safely clear |
+| **Logs** | Read the machine's warnings and errors (when Logs and dashboards is on in Settings > Hub upkeep) |
+| **Fix it > Firewall exceptions** | Let a program or port through Windows Firewall when a user without admin rights can't |
+
 ---
 
 ## Quick answers
@@ -90,11 +105,16 @@ The **TITT** app shows the same Today, Overview and machine pages, and buzzes yo
 | If you want to... | Go to |
 |---|---|
 | Add a new customer | Settings > Customers > Add a customer |
+| Put the agent on a new PC | Domain: nothing, it gets it at its first restart. No domain: run TITT-Setup-NAME.cmd on it (Customer > Agents > Put the agent on every PC). No site box: Customer > Agents > Download a set-up file for a PC |
+| A PC was renamed or got a new address | Nothing: the hub follows it and notes the change |
+| Watch a server's iDRAC/iLO, a switch or the phone system | Customer > Agents > Extras |
+| See what's left to set up at a customer | Customer > Agents > Getting this site ready |
 | Install Windows updates on a PC now | The machine > Fix it > Windows Update > **Start** |
 | Install updates overnight, every month | Customer > Patch nights |
 | Remote control a PC | The machine > **Remote control** (top right) |
 | See a customer's security score | Customer > Security |
 | Monthly report for a customer | Customer > Reports |
 | Turn automatic fixes on or off | Settings > Auto-heal |
+| Let a program through the firewall on every PC | Customer > All PCs > Firewall exceptions |
 | Check the hub itself is healthy | Settings > Hub health > **Run health test** |
 | Locked out after wrong passwords | Wait 15 minutes, or use another device |

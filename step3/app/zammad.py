@@ -517,6 +517,137 @@ def on_alert(alert, healed=None, queued=False):
         return None
 
 
+def _inc_key(inc):
+    return json.dumps(["incident", inc.get("id", "")])
+
+
+def _inc_rows(inc, members=None):
+    import incidents
+    ms = sorted(members if members is not None else inc.get("members", []), key=lambda m: m.get("start", 0))
+    rows = []
+    for m in ms:
+        bits = [f"{_esc(_uk(m.get('start')))[-5:]}", ("<b>" + _esc(m.get("summary")) + "</b>") if m.get("fp") == inc.get("root")
+                else _esc(m.get("summary"))]
+        if m.get("held"):
+            bits.append(f"<span style=\"color:#667085\">(held back: {_esc(m['held'])})</span>")
+        if m.get("released"):
+            bits.append("<span style=\"color:#b54708\">(still a problem after that cleared: it has its own ticket)</span>")
+        elif m.get("end"):
+            bits.append(f"<span style=\"color:#067647\">(cleared {_esc(_uk(m['end']))[-5:]})</span>")
+        link = _machine_link(inc.get("customer", ""), m.get("instance", "")) if m.get("instance") else ""
+        if link:
+            bits.append(f"<a href=\"{_esc(link)}\">open</a>")
+        rows.append("<li>" + " ".join(bits) + "</li>")
+    return "<ul>" + "".join(rows) + "</ul>"
+
+
+def _inc_title(inc):
+    import incidents
+    try:
+        from web_core import cust_label
+        cl = cust_label(inc["customer"])
+    except Exception:
+        cl = inc.get("customer", "")
+    n = len(inc.get("members", []))
+    root = next((m for m in inc.get("members", []) if m.get("fp") == inc.get("root")), {}) or {}
+    why = incidents.CAUSE_TEXT.get(root.get("alertname", "")) or root.get("summary") or "one cause"
+    return f"{cl} {incidents.site_title(inc.get('site') or 'main')}: incident, {n} problems, likely {why}"[:200]
+
+
+def _inc_first_html(inc):
+    import incidents
+    link = f"{_hub()}/incident?id={inc.get('id', '')}"
+    held = sum(1 for m in inc.get("members", []) if m.get("held"))
+    return (f"<p><b>{len(inc.get('members', []))} problems started together at "
+            f"{_esc(incidents.site_title(inc.get('site') or 'main'))}</b> on {_esc(_uk(inc.get('start')))}"
+            + (f", {held} of them held back because something in front of them is down" if held else "") + ".</p>"
+            f"<p>Most likely cause: <b>{_esc(incidents.cause_text(inc))}</b></p>"
+            "<p>What's affected (likely cause in bold):</p>" + _inc_rows(inc)
+            + f"<p><a href=\"{_esc(link)}\">Open the incident timeline in the monitoring hub</a> (alerts, changes, patch "
+            "nights, network tests and what the hub did, in one list)</p>"
+            "<p style=\"color:#667085\">Opened by the monitoring hub as one ticket for the whole incident, instead of one per "
+            "alert. It adds a note when more alerts join, and closes this ticket when everything has cleared.</p>")
+
+
+def on_incident(inc, kind="open", new=None, queued=False):
+    """hub 2.67.1: one ticket for a whole incident (incidents.py via alert_app._send_incident). kind: "open" (create),
+    "joined" (note listing `new`, the alerts that joined), "over" (close with the list of what cleared when).
+    Returns {"number", "url", "did"} or None. Never raises unless queued (tick retries)."""
+    try:
+        c = conf()
+        if not enabled(c) or not inc:
+            return None
+        k = _inc_key(inc)
+        with _locked():
+            s = state()
+            e = s["open"].get(k)
+            try:
+                if kind == "open":
+                    if e:
+                        return {"number": e["number"], "url": ticket_url(e["id"], c), "did": "none"}
+                    if not any(wanted(dict(m.get("labels") or {}, severity=m.get("severity") or "warning",
+                                           alertname=m.get("alertname", "")), c) for m in inc.get("members", [])):
+                        return None
+                    title = _inc_title(inc)
+                    root = next((m for m in inc.get("members", []) if m.get("fp") == inc.get("root")), {}) or {}
+                    sev = "critical" if any(m.get("severity") == "critical" for m in inc.get("members", [])) else "warning"
+                    t = _create(inc.get("customer", ""), title, _inc_first_html(inc), sev,
+                                ["monitoring-hub", "incident", root.get("alertname"), inc.get("site") or "main"], s, c)
+                    now = time.time()
+                    s["open"][k] = {"id": t["id"], "number": t.get("number", ""), "title": title,
+                                    "customer": inc.get("customer", ""), "instance": "", "alertname": "Incident",
+                                    "incident": inc.get("id"), "severity": sev, "opened": now, "began": inc.get("start"),
+                                    "starts": [], "last_note": now, "healed": [], "state": "open", "new": True}
+                    r = {"number": t.get("number", ""), "url": ticket_url(t["id"], c), "did": "opened"}
+                elif not e:
+                    return None
+                elif kind == "joined":
+                    k2 = len(new or [])
+                    _note(e["id"], f"<p><b>{k2} more alert{'s' if k2 != 1 else ''} joined</b> at {_esc(_uk(time.time()))}:</p>"
+                          + _inc_rows(inc, new or []) + f"<p>{len(inc.get('members', []))} alerts in this incident now.</p>", c)
+                    e["last_note"] = time.time()
+                    r = {"number": e["number"], "url": ticket_url(e["id"], c), "did": "noted"}
+                else:      # over
+                    if e.get("state") == "cleared":
+                        return {"number": e["number"], "url": ticket_url(e["id"], c), "did": "none"}
+                    mins = max(1, round(((inc.get("end") or time.time()) - inc.get("start", time.time())) / 60))
+                    mode = c.get("close", "close")
+                    tail = {"close": "The hub closed this ticket.", "pending": "The hub set it to close itself in a day.",
+                            "note": "Close it when you're happy."}.get(mode, "")
+                    html = (f"<p><b>Incident over at {_esc(_uk(inc.get('end') or time.time()))}</b>, after about {mins} "
+                            f"minutes. Likely cause: {_esc(__import__('incidents').cause_text(inc))}.</p>"
+                            + _inc_rows(inc) + f"<p style=\"color:#667085\">{_esc(tail)}</p>")
+                    t = _ticket(e["id"], c)
+                    if t is None:
+                        pass
+                    elif _closed(t) or mode == "note":
+                        _note(e["id"], html, c)
+                    else:
+                        _set_state(e["id"], "closed" if mode == "close" else "pending close", c, html)
+                    e.update(state="cleared", cleared_at=time.time(), fixed="incident over")
+                    r = {"number": e["number"], "url": ticket_url(e["id"], c), "did": "closed"}
+                _ok(s)
+            except (ZammadError, requests.RequestException) as ex:
+                log.warning("Zammad (incident): %s", ex)
+                _err(s, ex)
+                if not queued:
+                    s["queue"].append({"at": time.time(), "incident": inc, "kind": kind, "new": new})
+                    s["queue"] = s["queue"][-200:]
+                _save(s)
+                if queued:
+                    raise
+                return None
+            _save(s)
+            return r
+    except (ZammadError, requests.RequestException):
+        if queued:
+            raise
+        return None
+    except Exception:
+        log.exception("Zammad incident ticket failed")
+        return None
+
+
 def _firing(alert, healed, k, s, c):
     lab, ann = alert.get("labels", {}), alert.get("annotations", {})
     start = alert.get("startsAt") or ""
@@ -739,7 +870,10 @@ def tick():
         if time.time() - item.get("at", 0) > QUEUE_DAYS * 86400:
             continue
         try:
-            on_alert(item["alert"], tuple(item["healed"]) if item.get("healed") else None, queued=True)
+            if item.get("incident"):
+                on_incident(item["incident"], item.get("kind", "open"), item.get("new"), queued=True)
+            else:
+                on_alert(item["alert"], tuple(item["healed"]) if item.get("healed") else None, queued=True)
             done += 1
         except Exception:
             with _locked():

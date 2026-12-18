@@ -327,6 +327,9 @@ def handle(h):
         if h.command == "POST" and u.path == "/agent/v1/enroll":
             code, ans = enroll(_body(h, 10000), ip)
             return _send(h, code, ans)
+        if u.path == "/agent/v1/speed":      # hub 2.67.0: network test's speed check (one-off token, nettest.py)
+            import nettest
+            return nettest.handle_speed(h, parse_qs(u.query))
         who = _auth(h)
         if not who:
             return _send(h, 401, {"error": "unknown agent"})
@@ -393,9 +396,19 @@ def hub_url(cust):
     return f"https://{host}:{port}"
 
 
+FIND_AGENT = ("$f = @('.\\TITT-Agent.ps1', \"$env:ProgramData\\monitoring\\agent\\TITT-Agent.ps1\", "
+              "\"$env:ProgramData\\monitoring-agent-src\\agent\\TITT-Agent.ps1\") | Where-Object { Test-Path $_ } | "
+              "Select-Object -First 1\n"
+              "if (-not $f) { throw 'TITT-Agent.ps1 is not on this PC: update its monitoring agent to 1.7.0 or later first "
+              "(Customer > Agents > Update all agents), then run this again.' }\n")
+
+
 def install_line(cust, pin):
-    return (f"powershell -NoProfile -ExecutionPolicy Bypass -File TITT-Agent.ps1 -Install -HubUrl {hub_url(cust)} "
-            f"-HubPin {pin} -Customer {cust} -EnrollToken {enroll_token(cust)}")
+    """One line to paste on a PC as an administrator, in PowerShell or a command prompt, from any folder (hub 2.71.2:
+    before, it only worked from the agent folder). It finds TITT-Agent.ps1 where the agent installer leaves it."""
+    ps = (FIND_AGENT + f"& powershell -NoProfile -ExecutionPolicy Bypass -File $f -Install -HubUrl '{hub_url(cust)}' "
+          f"-HubPin '{pin}' -Customer '{cust}' -EnrollToken '{enroll_token(cust)}'\n")
+    return "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
 
 
 def install_script(cust, pin):
@@ -520,8 +533,25 @@ def connect_all(cust, user, machines, pin):
         store.update(CHANNEL, lambda d: d.setdefault(cust, {}).setdefault("setup", {}).update(
             {m: {"t": time.time(), "ok": ok, "msg": msg[-300:]}}), {})
 
+    # hub 2.71.2: Windows VMs on a Proxmox host with WinRM off join through the host's guest agent instead
+    import agent_update
+    import pve_vm_agent
+    vms = []
+    for m in list(todo):
+        vm = agent_update._vm_route(cust, m)
+        if vm:
+            vms.append((m, *vm))
+            todo.remove(m)
+    if vms:
+        res = pve_vm_agent.update(cust, vms, user, join=(hub_url(cust), pin, cust, enroll_token(cust)), on_done=note)
+        for m, _, _ in vms:
+            if not res.get(m, "").startswith(f"{m}: setting up"):
+                note(m, False, res.get(m, "")[len(m) + 2:])
+
+    winrm_todo = list(todo)
+
     def run():
-        for m in todo:
+        for m in winrm_todo:
             try:
                 out = A._ps_winrm(cust, m, script)
                 A.audit({"customer": cust, "machine": m, "action": "agent-channel-install", "stage": "done", "user": user,
@@ -535,8 +565,53 @@ def connect_all(cust, user, machines, pin):
                          "error": msg[:300]})
                 note(m, False, msg)
     threading.Thread(target=run, daemon=True, name="agent-channel-install").start()
-    return (f"Setting it up on {len(todo)} machine{'s' if len(todo) != 1 else ''} ({', '.join(todo[:8])}{'...' if len(todo) > 8 else ''}). "
+    every = todo + [m for m, _, _ in vms]
+    return (f"Setting it up on {len(every)} machine{'s' if len(every) != 1 else ''} ({', '.join(every[:8])}{'...' if len(every) > 8 else ''}). "
             "Each one appears below within a minute or two" + (", waiting for your approval." if not channel(cust).get("auto_approve") else "."))
+
+
+def winrm_closed(cust, machine, ip="", user="hub"):
+    """WinRM is off on this machine and its job-channel agent isn't online (hub 2.78.5). Says why in a sentence, and for a
+    Windows VM on a Proxmox host that has no job-channel agent yet, puts it on the job channel through the host (in the
+    background, once an hour at most), so the fix works when it's tried again a few minutes later. "" when there's
+    nothing better to say than the plain WinRM message."""
+    name = _host(machine)
+    ags = [a for a in agents(cust).values() if a.get("machine") == name]
+    if any(a.get("state") == "pending" for a in ags) and not any(a.get("state") == "approved" for a in ags):
+        return (f"{name}: WinRM is off there, and its job-channel agent is waiting for your approval. Approve it on "
+                "Customer > Agents, then try again.")
+    aid, a = agent_for(cust, machine)
+    if a:
+        seen = time.strftime("%d %b %H:%M", time.localtime(a["seen"])) if a.get("seen") else "it was set up"
+        return (f"{name}: WinRM is off there, and its job-channel agent hasn't been in touch since {seen}. Is the PC on? "
+                "Restarting it, or its \"Monitoring job channel\" task, brings the agent back.")
+    if mode(cust) == "winrm":
+        return ""
+    try:
+        import actions as A
+        import pve_vm_agent
+        import web_core
+        if not pve_vm_agent.has_hosts(cust):
+            return ""
+        vm = pve_vm_agent.find_vm(cust, machine, ip or A.machine_ip(cust, machine))
+        if not vm:
+            return ""
+        host, vmid = vm
+        approve = "" if channel(cust).get("auto_approve") else " After that, approve it on Customer > Agents."
+        if pve_vm_agent.pending(cust, host, vmid):
+            return (f"{name}: WinRM is off there and it isn't on the job channel yet. The hub is already putting it on the "
+                    f"job channel through Proxmox {host}; try again in a few minutes.{approve}")
+        res = pve_vm_agent.update(cust, [(machine, host, vmid)], user,
+                                  join=(hub_url(cust), web_core._cert_fp(), cust, enroll_token(cust)))
+        r = res.get(machine, "")
+        if not r.startswith(f"{machine}: setting up"):
+            return r
+        return (f"{name}: WinRM is off there and it wasn't on the job channel yet, so nothing was changed. The hub is "
+                f"putting it on the job channel now through Proxmox {host} (2 to 3 minutes). Try again then: from then on "
+                f"fixes reach it without WinRM.{approve}")
+    except Exception as e:
+        log.warning("job channel through Proxmox for %s/%s: %s", cust, machine, e)
+        return ""
 
 
 def forget_machine(cust, machine):
@@ -619,7 +694,8 @@ def card(cust, csrf, esc, since, cert_fp, tls_on, machines):
                    f"<button>Approve all {pending} waiting</button></form>") if pending > 1 else ""
     connect = ""
     if missing:
-        connect = (f"<p>{len(missing)} machine{'s' if len(missing) != 1 else ''} without it: {esc(', '.join(missing[:12]))}"
+        shown = {_host(x): str(x).split(":")[0] for x in machines}     # as the rest of the hub spells it (BWLDC-2k25)
+        connect = (f"<p>{len(missing)} machine{'s' if len(missing) != 1 else ''} without it: {esc(', '.join(shown.get(m, m) for m in missing[:12]))}"
                    f"{' and more' if len(missing) > 12 else ''}.</p>"
                    f"<form method=post action=/actions/agent-jobs-connect style='margin:6px 0'>{hid}"
                    "<button class=sec>Set it up on the online ones now (over WinRM)</button></form>")
@@ -639,7 +715,7 @@ def card(cust, csrf, esc, since, cert_fp, tls_on, machines):
 no way in to the PC. Every job is signed by the hub and checked by the PC before it runs.</p>
 {table}{approve_all}{connect}
 <details><summary class=muted>Set up a PC by hand, or change how this customer works</summary>
-<p class=muted>On the PC, as an administrator, from the agent folder (agent 1.7.0 or later):</p>
+<p class=muted>On the PC, paste this into PowerShell or a command prompt opened as an administrator, in any folder (needs agent 1.7.0 or later):</p>
 <pre style='white-space:pre-wrap;font-size:12px'>{line}</pre>
 <form method=post action=/actions/agent-jobs class=fxg style='display:flex;gap:8px;flex-wrap:wrap;align-items:end'>{hid}
 <input type=hidden name=op value=mode>

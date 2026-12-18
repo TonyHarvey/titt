@@ -5,10 +5,14 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
-printf "Site name [home]: "; read -r SITE; SITE=${SITE:-home}
 GW=$(ip route | awk '/^default/{print $3; exit}')
-printf "Router IP address [%s]: " "$GW"; read -r RIP; RIP=${RIP:-$GW}
-printf "Router name to show [%s-router]: " "$SITE"; read -r RNAME; RNAME=${RNAME:-$SITE-router}
+if [ -n "${SITE_NAME:-}" ]; then      # hub 2.71.0: the hub's site installer answers for you
+  SITE=$SITE_NAME; RIP=${ROUTER_IP:-$GW}; RNAME=${ROUTER_NAME:-$SITE-router}
+else
+  printf "Site name [home]: "; read -r SITE; SITE=${SITE:-home}
+  printf "Router IP address [%s]: " "$GW"; read -r RIP; RIP=${RIP:-$GW}
+  printf "Router name to show [%s-router]: " "$SITE"; read -r RNAME; RNAME=${RNAME:-$SITE-router}
+fi
 case "$SITE$RIP$RNAME" in *[!A-Za-z0-9._-]*) echo "Use letters, digits, - . _ only"; exit 1;; esac
 D=/etc/prometheus/targets-network; mkdir -p "$D"
 # Our files first, so the installer doesn't copy in the BWL office examples.

@@ -297,7 +297,103 @@ def _ticket_line(tk, html, text):
     return note + html, f"{did}: #{tk['number']} {tk.get('url', '')}\n\n" + text
 
 
+def _fire(alert, note=""):
+    """Email (and push, ticket, auto-heal) one firing alert the normal way. note: a line for the top of the email
+    (incidents.py uses it for an alert it held back and is now letting through)."""
+    lab = alert.get("labels", {})
+    try:
+        import push
+        ann = dict(alert.get("annotations", {}))
+        if started_text(alert).startswith("Problem began"):    # same problem back after a short blink
+            ann["summary"] = "Not new, back after a short break: " + (ann.get("summary") or lab.get("alertname", ""))
+        push.alert(lab, ann)
+    except Exception:
+        log.exception("push failed")
+    if alert.get("_flap") == "first":          # worked out once, when it arrived (handle)
+        tk = _ticket(alert)
+        subject, html, text = render_flapping(alert, noise.flap_count(alert))
+        send_email(subject, *_ticket_line(tk, html, text))
+        return
+    healed = None
+    try:
+        import autoheal
+        hmode, htitle, hres = autoheal.maybe_run(lab)
+        if hres is not None:
+            healed = (htitle, hres)
+            lab["_autohealed"] = "1"
+            log.info("auto-heal %s on %s: %s", htitle, lab.get("instance"), hres[:200])
+    except Exception:
+        log.exception("auto-heal failed")
+    try:   # hub 2.59.0: low disk space -> scan the drive now (read-only), so "what's using the space" is ready
+        import diskspace
+        if diskspace.auto_scan(lab):
+            log.info("disk scan started for %s %s", lab.get("instance"), lab.get("volume"))
+    except Exception:
+        log.exception("automatic disk scan failed")
+    tk = _ticket(alert, healed)
+    adv, repeat = analyse(alert)
+    if tk and tk.get("did") == "opened":
+        try:
+            import zammad
+            zammad.add_advice(alert, adv)
+        except Exception:
+            log.exception("ticket advice note failed")
+    subject, html, text = render(alert, adv, repeat)
+    html, text = _ticket_line(tk, html, text)
+    if healed:
+        box = (f'<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px;border:1px solid #abefc6;'
+               f'background:#ecfdf3;padding:10px 14px;border-radius:8px;margin-bottom:12px">'
+               f'<b>Auto-heal ran: {esc(healed[0])}</b><br>{esc(healed[1])}<br>'
+               f'<span style="color:#667085;font-size:12px">If the alert doesn\'t clear, you\'ll be asked next time '
+               f'instead of it running again.</span></div>')
+        subject = "[AUTO-FIXED] " + subject
+        html, text = box + html, f"Auto-heal ran: {healed[0]}\n{healed[1]}\n\n" + text
+    if started_text(alert).startswith("Problem began"):    # the same problem, back after a short blink
+        box = (f'<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px;border:1px solid #d0d5dd;'
+               f'background:#f9fafb;padding:10px 14px;border-radius:8px;margin-bottom:12px">'
+               f'<b>Not a new problem:</b> this alert cleared for under an hour (for example a hub or '
+               f'Prometheus restart, or a missed reading) and is firing again. {esc(started_text(alert))}.</div>')
+        html, text = box + html, f"Not a new problem: it cleared for under an hour and is firing again. {started_text(alert)}.\n\n" + text
+    if note:
+        box = (f'<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px;border:1px solid #d0d5dd;'
+               f'background:#f9fafb;padding:10px 14px;border-radius:8px;margin-bottom:12px">{esc(note)}</div>')
+        html, text = box + html, note + "\n\n" + text
+    send_email(subject, html, text)
+    log.info("email sent: %s", adv.headline)
+
+
+def _send_incident(inc, over=False, new=None):
+    """incidents.py: one email (and one push, one ticket) for alerts that started together at one office."""
+    import incidents
+    from fixes import HUB_URL
+    subject, html, text = incidents.email(inc, over=over, hub_url=HUB_URL, new=new)
+    ra = inc.get("root_alert")
+    tk = None
+    try:      # hub 2.67.1: one ticket for the whole incident, listing every alert (zammad.on_incident)
+        import zammad
+        tk = zammad.on_incident(inc, "over" if over else "joined" if new else "open", new)
+    except Exception:
+        log.exception("Zammad incident ticket failed")
+    if not over:
+        html, text = _ticket_line(tk, html, text)
+        try:
+            import push
+            lab = dict((ra or {}).get("labels") or {"customer": inc["customer"], "severity": "critical"})
+            lab.setdefault("severity", "critical")
+            push.alert({**lab, "instance": ""}, {"summary": subject.split("] ", 1)[-1]})
+        except Exception:
+            log.exception("push failed")
+    send_email(subject, html, text)
+    log.info("incident email sent: %s", subject)
+
+
 def handle(payload):
+    try:
+        import incidents
+        incidents.setup(_fire, _send_incident)
+    except Exception:
+        log.exception("incidents module failed to load")
+        incidents = None
     for alert in payload.get("alerts", []):
         STATS["processed"] += 1
         lab = alert.get("labels", {})
@@ -325,6 +421,13 @@ def handle(payload):
                 alert.setdefault("annotations", {})["summary"] = ("Again since the fresh start: "
                                                                   + alert.get("annotations", {}).get("summary", ""))
             if alert.get("status") == "resolved":
+                try:   # hub 2.67.0: part of an incident (or cleared while waiting to be grouped): no email of its own
+                    if incidents and incidents.on_resolved(alert):
+                        _ticket(alert)
+                        log.info("resolved email skipped (part of an incident): %s", lab.get("alertname"))
+                        continue
+                except Exception:
+                    log.exception("incident clear failed")
                 _ticket(alert)
                 if noise.flap_count(alert) >= noise.FLAP_COUNT:
                     log.info("resolved email skipped (flapping): %s", lab.get("alertname"))
@@ -340,66 +443,16 @@ def handle(payload):
                                     f"{esc(started_text(alert))}.</p>", f"Resolved: {summ}\nEnded {uk_time(alert.get('endsAt'))}")
                 continue
             log.info("alert received: %s %s %s", lab.get("customer"), lab.get("instance"), lab.get("alertname"))
-            flap = noise.flapping_state(alert)
-            if flap == "quiet":
+            alert["_flap"] = noise.flapping_state(alert)     # has a side effect ("told"): ask once
+            if alert["_flap"] == "quiet":
                 _ticket(alert)
                 log.info("email skipped (flapping): %s", lab.get("alertname"))
                 continue
-            try:
-                import push
-                ann = dict(alert.get("annotations", {}))
-                if started_text(alert).startswith("Problem began"):    # same problem back after a short blink
-                    ann["summary"] = "Not new, back after a short break: " + (ann.get("summary") or lab.get("alertname", ""))
-                push.alert(lab, ann)
-            except Exception:
-                log.exception("push failed")
-            if flap == "first":
-                tk = _ticket(alert)
-                subject, html, text = render_flapping(alert, noise.flap_count(alert))
-                send_email(subject, *_ticket_line(tk, html, text))
+            # hub 2.67.0: held back (something in front of it is down), joined to an open incident, or waiting a
+            # minute to see whether other alerts at the same office start with it (incidents.py)
+            if incidents and incidents.intercept(alert):
                 continue
-            healed = None
-            try:
-                import autoheal
-                hmode, htitle, hres = autoheal.maybe_run(lab)
-                if hres is not None:
-                    healed = (htitle, hres)
-                    lab["_autohealed"] = "1"
-                    log.info("auto-heal %s on %s: %s", htitle, lab.get("instance"), hres[:200])
-            except Exception:
-                log.exception("auto-heal failed")
-            try:   # hub 2.59.0: low disk space -> scan the drive now (read-only), so "what's using the space" is ready
-                import diskspace
-                if diskspace.auto_scan(lab):
-                    log.info("disk scan started for %s %s", lab.get("instance"), lab.get("volume"))
-            except Exception:
-                log.exception("automatic disk scan failed")
-            tk = _ticket(alert, healed)
-            adv, repeat = analyse(alert)
-            if tk and tk.get("did") == "opened":
-                try:
-                    import zammad
-                    zammad.add_advice(alert, adv)
-                except Exception:
-                    log.exception("ticket advice note failed")
-            subject, html, text = render(alert, adv, repeat)
-            html, text = _ticket_line(tk, html, text)
-            if healed:
-                note = (f'<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px;border:1px solid #abefc6;'
-                        f'background:#ecfdf3;padding:10px 14px;border-radius:8px;margin-bottom:12px">'
-                        f'<b>Auto-heal ran: {esc(healed[0])}</b><br>{esc(healed[1])}<br>'
-                        f'<span style="color:#667085;font-size:12px">If the alert doesn\'t clear, you\'ll be asked next time '
-                        f'instead of it running again.</span></div>')
-                subject = "[AUTO-FIXED] " + subject
-                html, text = note + html, f"Auto-heal ran: {healed[0]}\n{healed[1]}\n\n" + text
-            if started_text(alert).startswith("Problem began"):    # the same problem, back after a short blink
-                note = (f'<div style="font-family:Segoe UI,Arial,sans-serif;max-width:680px;border:1px solid #d0d5dd;'
-                        f'background:#f9fafb;padding:10px 14px;border-radius:8px;margin-bottom:12px">'
-                        f'<b>Not a new problem:</b> this alert cleared for under an hour (for example a hub or '
-                        f'Prometheus restart, or a missed reading) and is firing again. {esc(started_text(alert))}.</div>')
-                html, text = note + html, f"Not a new problem: it cleared for under an hour and is firing again. {started_text(alert)}.\n\n" + text
-            send_email(subject, html, text)
-            log.info("email sent: %s", adv.headline)
+            _fire(alert)
         except Exception:
             STATS["email_failed"] += 1
             log.exception("failed to process alert %s", lab)

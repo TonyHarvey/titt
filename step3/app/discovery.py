@@ -46,7 +46,7 @@ SCAN_EVERY = 24 * 3600
 AUTO_MAX = 5
 NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,15}$")
 LABEL_RE = re.compile(r"^[\w .,'()/&+-]{1,60}$")
-PORTS = [22, 80, 135, 443, 445, 515, 631, 3389, 5985, 8006, 9100, 9182, 9221]
+PORTS = [22, 80, 88, 135, 389, 443, 445, 515, 631, 3389, 5985, 8006, 9100, 9182, 9221]     # 88 + 389: a DC (hub 2.75.0)
 TITLES = [  # (regex on web page title/server header, kind, label)
     (r"draytek|vigor", "network", "DrayTek router"), (r"unifi|ubiquiti", "network", "Ubiquiti / UniFi"),
     (r"netgear", "network", "Netgear"), (r"tp-?link|omada", "network", "TP-Link"), (r"cisco|meraki", "network", "Cisco"),
@@ -102,27 +102,128 @@ def token(cust):
 
 
 # ------------------------------------------------------------------ http_sd (called by the site's Prometheus)
-def sd_targets(cust, job, auth_header, client_ip=""):
-    """Returns a JSON string for Prometheus http_sd, or None if the token is wrong. client_ip (the site's Prometheus,
-    unless a VPN or NAT is in between) is kept as the first guess for the agent's PrometheusIP (pve_vm_agent.py)."""
-    d = _load()
-    st = d.get(cust)
+def check_token(cust, auth_header):
+    """The customer's settings if the bearer token is right, else None."""
+    st = _load().get(cust)
     tok = (st or {}).get("token", "")
     got = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
     if not tok or not got or not hmac.compare_digest(hashlib.sha256(got.encode()).digest(), hashlib.sha256(tok.encode()).digest()):
         return None
+    return st
+
+
+def seen_by_site(cust, st, client_ip):
+    """Remember when (and from where) the site last fetched its list. Under the lock (hub 2.69.0): before, this saved
+    the whole discovery state it had read a moment earlier, which could undo a change made in between."""
     if time.time() - st.get("sd_seen", 0) > 600 or (client_ip and st.get("sd_ip") != client_ip):
-        st["sd_seen"] = time.time()
-        if client_ip:
-            st["sd_ip"] = client_ip
-        _save(d)
+        def f(s):
+            s["sd_seen"] = time.time()
+            if client_ip:
+                s["sd_ip"] = client_ip
+        _upd(cust, f)
+
+
+def machine_list(cust, job):
+    """[{"name", "address" (host:port), "role"}] the site should check for this job, after guard()."""
+    guard(cust)
     out = []
-    for name, a in sorted(st.get("added", {}).items()):
-        if a.get("job") != job:
+    port = 9182 if job == "windows" else 9100
+    for name, a in sorted(settings(cust).get("added", {}).items()):
+        if a.get("job") != job or not a.get("address"):
             continue
-        port = 9182 if job == "windows" else 9100
-        out.append({"targets": [f"{a['address']}:{port}"], "labels": {"name": name, "role": a.get("role", "workstation")}})
-    return json.dumps(out)
+        out.append({"name": name, "address": f"{a['address']}:{port}", "role": a.get("role", "workstation" if job == "windows" else "linux")})
+    return out
+
+
+def sd_targets(cust, job, auth_header, client_ip=""):
+    """Returns a JSON string for Prometheus http_sd, or None if the token is wrong. client_ip (the site's Prometheus,
+    unless a VPN or NAT is in between) is kept as the first guess for the agent's PrometheusIP (pve_vm_agent.py)."""
+    st = check_token(cust, auth_header)
+    if st is None:
+        return None
+    seen_by_site(cust, st, client_ip)
+    return json.dumps([{"targets": [m["address"]], "labels": {"name": m["name"], "role": m["role"]}}
+                       for m in machine_list(cust, job)])
+
+
+# ------------------------------------------------------------------ the list can't silently shrink (hub 2.69.0)
+LIST_LOG = "machine-list.jsonl"
+GONE_KEEP = 30 * 86400
+
+
+def list_log(cust, op, name, detail="", by="hub"):
+    """Every change to a site's machine list that wasn't typed by a person on a card is written here (and to the
+    audit log), so "why did it drop off?" always has an answer."""
+    try:
+        store.append(os.path.join(CW.STATE_DIR, LIST_LOG), {"t": time.time(), "customer": cust, "op": op, "name": name,
+                                                           "detail": detail, "by": by})
+        A.audit({"customer": cust, "machine": name, "action": "fix", "fix": "machine-list-" + op, "stage": "done",
+                 "user": by, "result": detail[:300]})
+    except Exception:
+        log.exception("machine list log failed")
+
+
+def list_history(cust, n=30):
+    return [r for r in store.tail(os.path.join(CW.STATE_DIR, LIST_LOG), 400) if r.get("customer") == cust][:n]
+
+
+def gone_on_purpose(s):
+    """Names (upper case) that left the list on purpose: removed, uninstalled, renamed, ignored."""
+    out = set()
+    for k in ("removed", "uninstalled", "renamed", "ignored"):
+        out |= {n.upper() for n in (s.get(k) or {})}
+    return out
+
+
+def guard(cust):
+    """Machines that left the hub's list without anyone removing them come back. The hub keeps a copy of the list as
+    it last served it ("served"); every path that takes a machine off on purpose (Stop checking, Uninstall agent, a
+    rename) records it in the same transaction. Anything else that empties the list (a bad state restore, a lost
+    update, a bug) is undone here and logged. Returns the names put back."""
+    restored = []
+
+    def f(s):
+        added = s.setdefault("added", {})
+        now = time.time()
+        for k in ("removed", "renamed"):
+            for n, v in list((s.get(k) or {}).items()):
+                if now - (v.get("at", 0) if isinstance(v, dict) else v) > GONE_KEEP:
+                    s[k].pop(n, None)
+        served = s.get("served")
+        if served is None:
+            s["served"] = json.loads(json.dumps(added))
+            return
+        ok = gone_on_purpose(s)
+        have = {n.upper() for n in added}
+        for n, a in served.items():
+            if n.upper() not in have and n.upper() not in ok:
+                added[n] = dict(a, restored=now)
+                restored.append(n)
+        if served != added:
+            s["served"] = json.loads(json.dumps(added))
+    _upd(cust, f)
+    for n in restored:
+        list_log(cust, "restored", n, "it left the hub's list without anyone removing it, so the hub put it back")
+    if restored:
+        try:
+            A.notify(f"[WARNING] {cust} · {len(restored)} machine(s) put back on the hub's list",
+                     "These machines dropped off the hub's list of machines for this site without anyone removing them, "
+                     "so the hub put them back: " + ", ".join(restored) + ". Nothing for you to do; if you see this "
+                     "again, the hub's Settings > Hub health test will help find why.")
+        except Exception:
+            log.exception("notify failed")
+    return restored
+
+
+def legacy_lost(cust):
+    """Machines the old discovery.json file (left in place by the 2.57.0 move to hub.db) still lists but the database
+    doesn't, and nobody removed: the likely answer to 'why did home's list go empty on 16 Dec'."""
+    import safefile
+    old = (safefile.read_json(os.path.join(CW.STATE_DIR, STATE), {}) or {}).get(cust, {}) if store.in_db(
+        os.path.join(CW.STATE_DIR, STATE)) else {}
+    s = settings(cust)
+    have = {n.upper() for n in s.get("added", {})} | gone_on_purpose(s)
+    return {n: a for n, a in (old.get("added") or {}).items() if n.upper() not in have and a.get("address")}
 
 
 # ------------------------------------------------------------------ find
@@ -244,8 +345,11 @@ def probe(ip, mac=""):
         kind, label = "linux", "Linux or network device (SSH)"
     if kind == "unknown" and not ports and mac and mac[1:2] in ("2", "6", "A", "E"):
         kind, label = "phone", "phone or tablet (private Wi-Fi address)"
+    dc = 88 in ports and 389 in ports and kind == "windows"       # Kerberos + LDAP: a domain controller
+    if dc:
+        label = "Windows domain controller"
     return {"kind": kind, "label": label or KINDS[kind], "ports": ports, "hint": hint, "node": node,
-            "agent": 9182 in ports, "winrm": 5985 in ports}
+            "agent": 9182 in ports, "winrm": 5985 in ports, "dc": dc}
 
 
 # ------------------------------------------------------------------ scan
@@ -441,6 +545,7 @@ def deploy(cust, key, user):
 
     def add(s):
         s.setdefault("added", {})[name] = {"job": "windows", "address": address, "role": role, "ip": ip, "at": time.time(), "by": user}
+        s.get("removed", {}).pop(name, None)
         s.get("found", {}).pop(key, None)
         return s.get("uninstalled", {}).pop(name.upper(), None)
     gone = _upd(cust, add)
@@ -544,6 +649,7 @@ def add_linux(cust, key, name, user):
 
     def add(s):
         s.setdefault("added", {})[name] = {"job": "linux", "address": f["ip"], "role": "linux", "ip": f["ip"], "at": time.time(), "by": user}
+        s.get("removed", {}).pop(name, None)
         s.get("found", {}).pop(key, None)
     _upd(cust, add)
     A.audit({"customer": cust, "machine": name, "action": "fix", "fix": "discovery-add", "stage": "done", "user": user, "result": f["ip"]})
@@ -560,7 +666,10 @@ def _after_add(cust, name, address, job, role):
 
 def remove(cust, name, user):
     def rm(s):
-        return s.get("added", {}).pop(name, None)
+        r = s.get("added", {}).pop(name, None)
+        if r:
+            s.setdefault("removed", {})[name] = {"at": time.time(), "by": user}
+        return r
     if not _upd(cust, rm):
         raise A.ActionError("Not on the hub's list.")
     A.audit({"customer": cust, "machine": name, "action": "fix", "fix": "discovery-remove", "stage": "done", "user": user, "result": ""})

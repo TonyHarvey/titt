@@ -35,6 +35,8 @@ foreach ($g in $groups) {
 # Providers of the System 1001 "The computer has rebooted from a bugcheck" record (BugCheck on older Windows)
 $BugcheckProviders = '^(Microsoft-Windows-WER-SystemErrorReporting|BugCheck)$'
 
+$RoutineServicePaths = '(?i)\\(Windows Defender|Microsoft\\Edge|EdgeUpdate|EdgeWebView|Microsoft Office|Microsoft OneDrive|Sophos|windows_exporter|monitoring|WindowsApps|Mozilla Maintenance Service|Google\\Update|Common Files\\microsoft shared\\ClickToRun)\\|\\Windows\\System32\\DriverStore\\|MpKslDrv'
+$RoutineServiceNames = '(?i)^(MpKsl[0-9a-f]+|edgeupdatem?|MicrosoftEdgeElevationService|gupdatem?|GoogleUpdater.*|ClickToRunSvc|OneDrive Updater Service|windows_exporter|Sophos.*|WdNisSvc|WinDefend|MDCoreSvc)$'
 $watch = @(
   @{ log = "System"; ids = 41, 6008;            name = "unexpected_shutdown" },
   @{ log = "System"; ids = 7, 11, 51, 153;      name = "disk_errors";       providers = "disk";                              levels = 1, 2, 3 },
@@ -59,11 +61,51 @@ foreach ($w in $watch) {
   $ev = @(Get-WinEvent -FilterHashtable $f -MaxEvents 5000 -ErrorAction SilentlyContinue)
   # filtered here, not with ProviderName: a provider that isn't registered on this PC would make the whole query fail
   if ($w.match) { $ev = @($ev | Where-Object { $_.ProviderName -match $w.match }) }
+  # agent 1.8.2: services that Windows, Defender, Edge, Office, Sophos and this agent (re)install on their own updates
+  # (Defender's MpKslDrv comes back with every definition update, at night) aren't news. Only the others count.
+  if ($w.name -eq "new_service_installed") {
+    $ev = @($ev | Where-Object {
+      $svc = "$($_.Properties[0].Value)"; $img = "$($_.Properties[1].Value)"
+      -not ($img -match $RoutineServicePaths -or $svc -match $RoutineServiceNames)
+    })
+    if ($ev.Count) {
+      $n = $ev[0]
+      $lines.Add("monitoring_new_service_info{service=`"$(Esc "$($n.Properties[0].Value)")`",path=`"$(Esc ("$($n.Properties[1].Value)" -replace '^(.{0,150}).*$', '$1'))`"} $(Epoch $n.TimeCreated)")
+    }
+  }
   $lines.Add("monitoring_events_24h{type=`"$($w.name)`"} $($ev.Count)")
   if ($ev.Count -gt 0) {
     $lines.Add("monitoring_events_last_seen_timestamp_seconds{type=`"$($w.name)`"} $(Epoch ($ev | Select-Object -First 1).TimeCreated)")
   }
 }
+
+# ---- Disk events per event ID, last 30 and 7 days (agent 1.8.1) ----
+# The hub's Disk health check and its disk alerts read the same counts, so a machine can't be "healthy" on its page
+# while the check says "replace the disk". 7 = bad block, 11 = controller error, 51 = paging error,
+# 153 = an I/O was retried and then worked.
+$d30 = (Get-Date).AddDays(-30); $d7 = (Get-Date).AddDays(-7)
+$dev = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "disk"; Id = 7, 11, 51, 153; Level = 1, 2, 3; StartTime = $d30 } -MaxEvents 5000 -ErrorAction SilentlyContinue)
+foreach ($id in 7, 11, 51, 153) {
+  $g = @($dev | Where-Object Id -eq $id)
+  $lines.Add("monitoring_disk_events_30d{event_id=`"$id`"} $($g.Count)")
+  $lines.Add("monitoring_disk_events_7d{event_id=`"$id`"} $(@($g | Where-Object { $_.TimeCreated -gt $d7 }).Count)")
+  if ($g.Count) { $lines.Add("monitoring_disk_event_last_timestamp_seconds{event_id=`"$id`"} $(Epoch ($g | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated)") }
+}
+# Which storage driver the disk uses, only when it logged retries/errors: the hub then suggests updating it
+# (Intel RST/VMD drivers are the usual cause of event 153 on RAID-mode PCs).
+if (@($dev | Where-Object Id -in 11, 51, 153).Count) {
+  foreach ($p in @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SCSIAdapter' OR PNPClass='HDC'" -ErrorAction SilentlyContinue)) {
+    if (-not $p.Service -or $p.Service -match '^(spaceport|iScsiPrt|vhdmp)$') { continue }
+    $sd = Get-CimInstance Win32_SystemDriver -Filter "Name='$($p.Service)'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $file = if ($sd.PathName) { (("$($sd.PathName)".Trim('"')) -split '\\')[-1] } else { "$($p.Service).sys" }
+    $sig = Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceID='$(($p.DeviceID) -replace '\\', '\\' -replace "'", "''")'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $date = if ($sig.DriverDate) { Epoch $sig.DriverDate } else { 0 }
+    $lines.Add("monitoring_storage_driver_date_timestamp_seconds{name=`"$(Esc $p.Name)`",driver=`"$(Esc $file)`",provider=`"$(Esc $sig.DriverProviderName)`",version=`"$(Esc $sig.DriverVersion)`"} $date")
+  }
+}
+$fs7 = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; Id = 55, 98, 137; Level = 1, 2, 3; StartTime = $d7 } -MaxEvents 2000 -ErrorAction SilentlyContinue |
+         Where-Object { $_.ProviderName -match 'Ntfs' })
+$lines.Add("monitoring_filesystem_events_7d $($fs7.Count)")
 
 # Failed logons: which accounts / source addresses (top 5)
 $fails = @(Get-WinEvent -FilterHashtable @{ LogName = "Security"; Id = 4625; StartTime = $since } -MaxEvents 5000 -ErrorAction SilentlyContinue)

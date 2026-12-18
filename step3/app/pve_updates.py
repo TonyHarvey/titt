@@ -45,8 +45,11 @@ KEY = os.path.join(KDIR, "id_ed25519")
 KNOWN = os.path.join(KDIR, "known_hosts")
 LOCK = os.path.join(KDIR, "lock")
 TAG = "titt-hub-ct-updates"
-SCRIPT_VER = 5      # 3 (hub 2.51.0): a full check also lists the VMs with their OS type; 4 (2.52.0): vm-agent;
+SCRIPT_VER = 7      # 3 (hub 2.51.0): a full check also lists the VMs with their OS type; 4 (2.52.0): vm-agent;
                     # 5 (2.61.0): updates on the Proxmox host itself (host-check, host-upgrade, host-status)
+                    # 6 (2.69.0): self-update (the hub keeps this script current, no more re-pasting), find-prom and
+                    #     site-helper (put the TITT site helper into the site's Prometheus container), VM addresses
+                    # 7 (2.71.2): vm-agent can also join the VM to the hub's job channel (hub address, pin, customer, token)
 EVERY = 6 * 3600
 ADDR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-:]{0,99}$")
 IDS_RE = re.compile(r"^[0-9]{1,9}(,[0-9]{1,9}){0,199}$")
@@ -115,7 +118,11 @@ case "$verb" in
         if [ "$st" = running ] && grep -qE '^agent: *(1|enabled=1)' <<<"$cf"; then
           hn=$(timeout 8 qm guest cmd "$id" get-host-name 2>/dev/null | sed -n 's/.*"host-name" *: *"\([^"]*\)".*/\1/p' | head -1)
         fi
-        echo "VM $id ${os:-?} ${st:-?} ${hn}"
+        ips=
+        if [ "$st" = running ] && grep -qE '^agent: *(1|enabled=1)' <<<"$cf"; then
+          ips=$(timeout 8 qm guest cmd "$id" network-get-interfaces 2>/dev/null | grep -o '"ip-address" *: *"[0-9.]*"' | grep -o '[0-9][0-9.]*' | grep -v '^127\.' | grep -v '^169\.254\.' | paste -sd, -)
+        fi
+        echo "VM $id ${os:-?} ${st:-?} ${hn:--} ${ips:--}"
       done
     fi
     echo END ;;
@@ -210,15 +217,24 @@ case "$verb" in
     # sends values; the PowerShell is fixed here: download the agent zip from GitHub, check its SHA256 and version,
     # run its Install-Monitoring.ps1 -PrometheusIP <site Prometheus> as SYSTEM.
     [[ "$arg" =~ ^[0-9]{1,9}$ ]] || { echo "ERR bad VM id"; exit 2; }
-    read -r pip sha ver url extra <<<"$rest"
+    read -r pip sha ver url jhub jpin jcust jtok extra <<<"$rest"
     [[ "${pip:-}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "ERR bad Prometheus address"; exit 2; }
     [[ "${sha:-}" =~ ^[0-9A-F]{64}$ ]] || { echo "ERR bad checksum"; exit 2; }
     [[ "${ver:-}" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "ERR bad version"; exit 2; }
     [[ "${url:-}" =~ ^https://[A-Za-z0-9.-]+\.githubusercontent\.com/[A-Za-z0-9._~%/?\&=+:-]+$ ]] || { echo "ERR bad download link"; exit 2; }
+    join=""
+    if [ -n "${jhub:-}" ]; then     # script 7: join the job channel too
+      [[ "$jhub" =~ ^https://[A-Za-z0-9.-]{1,200}(:[0-9]{1,5})?$ ]] || { echo "ERR bad hub address"; exit 2; }
+      [[ "${jpin:-}" =~ ^[A-Fa-f0-9:]{64,95}$ ]] || { echo "ERR bad hub pin"; exit 2; }
+      [[ "${jcust:-}" =~ ^[a-z][a-z0-9-]{1,29}$ ]] || { echo "ERR bad customer"; exit 2; }
+      [[ "${jtok:-}" =~ ^[A-Za-z0-9_-]{20,64}$ ]] || { echo "ERR bad enrolment token"; exit 2; }
+      join="-HubUrl '$jhub' -HubPin '$jpin' -Customer '$jcust' -EnrollToken '$jtok'"
+    fi
     cf=$(qm config "$arg" 2>/dev/null) || { echo "ERR there's no VM $arg on this host"; exit 2; }
     [[ "$(sed -n 's/^ostype: *//p' <<<"$cf")" =~ ^(win[0-9]+|w2k[0-9]*|wvista|wxp)$ ]] || { echo "ERR VM $arg isn't set up as a Windows VM in Proxmox"; exit 2; }
     timeout 15 qm guest cmd "$arg" ping >/dev/null 2>&1 || { echo "ERR VM $arg: the QEMU guest agent doesn't answer (VM off, or the guest agent isn't installed and ticked in Options)"; exit 2; }
-    ps="\$u='$url'; \$h='$sha'; \$v='$ver'; \$p='$pip'"$'\n'
+    ps="\$u='$url'; \$h='$sha'; \$v='$ver'; \$p='$pip'; \$j=@{}"$'\n'
+    [ -n "$join" ] && ps+="\$j = @{ HubUrl='$jhub'; HubPin='$jpin'; Customer='$jcust'; EnrollToken='$jtok' }"$'\n'
     ps+=$(cat <<'PS_EOF'
 $ErrorActionPreference = 'Stop'
 try {
@@ -233,7 +249,9 @@ try {
   $new = (Get-Content "$src\agent\VERSION.txt" -Raw).Trim()
   if ($new -ne $v) { throw "The zip holds agent $new, not $v; nothing changed." }
   Get-ChildItem $src -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-  $log = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$src\agent\Install-Monitoring.ps1" -PrometheusIP $p *>&1
+  $ja = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$src\agent\Install-Monitoring.ps1", '-PrometheusIP', $p)
+  foreach ($k in $j.Keys) { $ja += @("-$k", $j[$k]) }
+  $log = & powershell.exe @ja *>&1
   $rc = $LASTEXITCODE
   $log | Select-Object -Last 12 | ForEach-Object { "$_" }
   "TITT-RESULT $rc $env:COMPUTERNAME"
@@ -247,6 +265,48 @@ PS_EOF
     echo "NET $(timeout 15 qm guest cmd "$arg" network-get-interfaces 2>/dev/null | tr -d '\n')"
     echo "OS $(timeout 15 qm guest cmd "$arg" get-osinfo 2>/dev/null | tr -d '\n')"
     echo END ;;
+  find-prom)
+    # script 6: which running containers hold a Prometheus (the site's own), with their addresses
+    echo "TITT $VER $(hostname)"
+    pct list 2>/dev/null | awk 'NR>1 && $2=="running" {print $1}' | while read -r id; do
+      if inside 15 "$id" 'test -f /etc/prometheus/prometheus.yml' 2>/dev/null; then
+        ips=$(inside 15 "$id" 'hostname -I 2>/dev/null' | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | paste -sd, -)
+        nm=$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: *//p')
+        echo "PROM $id ${nm:-?} ${ips:--} $(inside 15 "$id" 'cat /opt/titt-site/VERSION 2>/dev/null; python3 /opt/titt-site/titt_site.py version 2>/dev/null' | head -1)"
+      fi
+    done
+    echo END ;;
+  site-helper)
+    # script 6: install or upgrade the TITT site helper in container <id>. The hub sends a tar.gz (base64) on stdin:
+    # titt_site.py, config.json, hub.pem, token. Its SHA-256 is the second word, so a cut-off copy is refused.
+    [[ "$arg" =~ ^[0-9]{1,9}$ ]] || { echo "ERR bad container id"; exit 2; }
+    read -r sha extra <<<"$rest"
+    [[ "${sha:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "ERR bad checksum"; exit 2; }
+    pct status "$arg" 2>/dev/null | grep -q running || { echo "ERR container $arg isn't running"; exit 2; }
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+    head -c 5000000 | base64 -d > "$t/kit.tgz" 2>/dev/null
+    [ "$(sha256sum "$t/kit.tgz" | cut -d' ' -f1)" = "$sha" ] || { echo "ERR the helper kit arrived damaged (checksum)"; exit 2; }
+    mkdir "$t/kit" && tar xzf "$t/kit.tgz" -C "$t/kit" --no-same-owner || { echo "ERR couldn't unpack the helper kit"; exit 2; }
+    for f in titt_site.py config.json hub.pem; do [ -f "$t/kit/$f" ] || { echo "ERR the helper kit has no $f"; exit 2; }; done
+    inside 20 "$arg" 'rm -rf /root/titt-site-install && mkdir -m 700 /root/titt-site-install' || { echo "ERR can't run commands in container $arg"; exit 2; }
+    for f in titt_site.py config.json hub.pem token; do
+      [ -f "$t/kit/$f" ] && pct push "$arg" "$t/kit/$f" "/root/titt-site-install/$f" --perms 600
+    done
+    echo "TITT $VER $(hostname)"
+    inside 900 "$arg" "$ENVSH; command -v python3 >/dev/null || { apt-get update -qq; apt-get install -y -qq python3 python3-yaml; }; python3 /root/titt-site-install/titt_site.py install --from /root/titt-site-install; rm -rf /root/titt-site-install" 2>&1 | tail -n 40 | sed 's/^/| /'
+    echo END ;;
+  self-update)
+    # script 6: the hub sends a newer copy of this script on stdin; its SHA-256 is the first word. Checked with bash -n
+    # and for the hub's marker before it replaces this file, so a bad copy never runs.
+    [[ "$arg" =~ ^[0-9a-f]{64}$ ]] || { echo "ERR bad checksum"; exit 2; }
+    me=$(readlink -f "$0"); new="$me.new"
+    head -c 500000 > "$new"
+    [ "$(sha256sum "$new" | cut -d' ' -f1)" = "$arg" ] || { rm -f "$new"; echo "ERR the new script arrived damaged (checksum)"; exit 2; }
+    bash -n "$new" 2>/dev/null && grep -q 'Installed by the TITT monitoring hub' "$new" || { rm -f "$new"; echo "ERR the new script failed its checks; kept the old one"; exit 2; }
+    nv=$(sed -n 's/^VER=\([0-9]*\)$/\1/p' "$new" | head -1)
+    [ "${nv:-0}" -ge "$VER" ] || { rm -f "$new"; echo "ERR the hub sent an older script ($nv); kept this one ($VER)"; exit 2; }
+    chmod 750 "$new" && mv -f "$new" "$me"
+    echo "TITT $nv $(hostname) updated" ;;
   *) echo "ERR unknown request"; exit 2 ;;
 esac
 '''.replace("@VER@", str(SCRIPT_VER))
@@ -319,7 +379,7 @@ def setup_text():
 
 
 # ------------------------------------------------------------------ talking to the host
-def _ssh(conf, request, timeout):
+def _ssh(conf, request, timeout, data=None):
     if not os.path.exists(KEY):
         public_key()
     cmd = ["ssh", "-F", "/dev/null", "-i", KEY, "-p", str(int(conf.get("port") or 22)),
@@ -327,7 +387,8 @@ def _ssh(conf, request, timeout):
            "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN}",
            "-o", "ServerAliveInterval=30", f"root@{conf['addr']}", request]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           **({"input": data} if data is not None else {"stdin": subprocess.DEVNULL}))
     except FileNotFoundError:
         raise PveError("The hub has no SSH client. Run: apt-get install openssh-client (the next hub update does it for you).")
     except subprocess.TimeoutExpired:
@@ -436,7 +497,9 @@ def parse_vms(out):
     for ln in out.splitlines():
         p = ln.split()
         if len(p) >= 4 and p[0] == "VM" and p[1].isdigit():
-            vms[p[1]] = {"os": p[2], "status": p[3], "host": p[4] if len(p) > 4 else ""}
+            host = p[4] if len(p) > 4 and p[4] != "-" else ""
+            ips = [i for i in (p[5].split(",") if len(p) > 5 and p[5] != "-" else []) if re.fullmatch(r"[\d.]+", i)]
+            vms[p[1]] = {"os": p[2], "status": p[3], "host": host, "ips": ips}
     return vms
 
 
@@ -785,8 +848,9 @@ def poll(cust, host):
     def upd(x):
         if x.get("job"):
             x["job"]["progress"] = mine
-    if state in ("active", "activating", "reloading"):
-        return _edit_results(hkey(cust, host), upd)
+    if state in ("active", "activating", "reloading") or (
+            any(m.get("state") in ("queued", "running") for m in mine.values()) and time.time() - job.get("started", 0) < 120):
+        return _edit_results(hkey(cust, host), upd)     # just started: systemd may not show the job as active yet (as poll_host)
 
     def finish(x):
         x.pop("job", None)
@@ -835,11 +899,68 @@ def poll_async(cust, host, every=20):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ------------------------------------------------------------------ script 6: keeping the host script current
+def self_update(cust, host):
+    """Send this hub's host script to a host that runs an older one (6 or newer: older ones can't take it, they need
+    one paste). Returns a short message, or "" when there was nothing to do."""
+    c = _conf_or_fail(cust, host)
+    have = int(results(cust, host).get("script") or c.get("script") or 0)
+    if have >= SCRIPT_VER or have < 6:
+        return ""
+    import hashlib
+    sha = hashlib.sha256(HOST_SCRIPT.encode()).hexdigest()
+    out = _ssh(c, f"self-update {sha}", 60, data=HOST_SCRIPT)
+    m = re.match(r"TITT (\d+) \S+ updated", out)
+    if not m:
+        raise PveError("The host didn't take the new script: " + out.strip()[:200])
+    _edit_results(hkey(cust, host), lambda r: r.update(script=int(m.group(1))))
+    A.audit({"action": "pve-script-update", "customer": cust, "machine": host, "user": "hub",
+             "result": f"script {have} -> {m.group(1)}"})
+    return f"{host}: hub script updated from {have} to {m.group(1)}"
+
+
+def find_prom(cust, host):
+    """[{"ct", "name", "ips", "helper"}]: running containers on this host that hold a Prometheus (script 6)."""
+    c = _conf_or_fail(cust, host)
+    out = _ssh(c, "find-prom", 120)
+    if "\nEND" not in out:
+        raise PveError("The host stopped answering part-way through.")
+    res = []
+    for ln in out.splitlines():
+        p = ln.split()
+        if len(p) >= 4 and p[0] == "PROM" and p[1].isdigit():
+            res.append({"ct": p[1], "name": p[2], "ips": [] if p[3] == "-" else p[3].split(","),
+                        "helper": p[4] if len(p) > 4 else ""})
+    return res
+
+
+def site_helper(cust, host, ctid, kit):
+    """Install the site helper in container ctid. kit: tar.gz bytes. Returns the host's output lines."""
+    import base64
+    import hashlib
+    c = _conf_or_fail(cust, host)
+    if not str(ctid).isdigit():
+        raise PveError("bad container id")
+    out = _ssh(c, f"site-helper {ctid} {hashlib.sha256(kit).hexdigest()}", 1000, data=base64.b64encode(kit).decode())
+    if "\nEND" not in out:
+        raise PveError("The host stopped answering part-way through the install.")
+    lines = [ln[2:] for ln in out.splitlines() if ln.startswith("| ")]
+    if not any(ln.startswith("TITT-SITE installed") for ln in lines):
+        raise PveError("The helper didn't install: " + " / ".join(lines[-4:])[:400])
+    return lines
+
+
 def due():
     """watchers.py: check hosts not checked for 6 hours, follow install jobs."""
     done = []
     for k, c in _load(CONF).items():
         cust, host = k.split("|", 1)
+        try:      # hub 2.69.0: hosts on script 6+ get newer scripts without a paste
+            m = self_update(cust, host)
+            if m:
+                done.append(m)
+        except Exception as e:
+            log.warning("host script update %s failed: %s", k, e)
         r = results(cust, host)
         try:
             if r.get("job"):
@@ -966,9 +1087,10 @@ SSH port <input name=port value='{esc(port)}' size=4> <button>Test and save</but
         except Exception:
             paste = ""
         parts.append("<details style='display:inline'><summary><span class='badge warn'>update the script on the host</span></summary>"
-                     "<p class=muted>The new script also checks the Proxmox host itself for updates and can install them "
-                     "(apt full-upgrade, never restarting the host), tells the hub which VMs run Windows, and lets the hub "
-                     "install the agent inside them with one click (through the QEMU guest agent).</p>"
+                     "<p class=muted>The new script keeps itself up to date from the hub, so this is the last time you "
+                     "paste it. It also lets the hub look after the site's Prometheus container (Customer &gt; Agents &gt; "
+                     "Site setup), checks the Proxmox host itself for updates, and tells the hub the VMs' addresses so it "
+                     "notices when one changes.</p>"
                      f"<p class=muted>Paste this into {hid} &gt; Shell (same as setting up; safe to repeat):</p>"
                      f"<textarea readonly rows=4 style='width:100%;font-family:monospace;font-size:11px' onclick='this.select()'>{paste}</textarea></details>")
     job = r.get("job")
@@ -1010,7 +1132,7 @@ SSH port <input name=port value='{esc(port)}' size=4> <button>Test and save</but
                 s = lj.get("cts", {}).get(i, {})
                 ok = s.get("state") == "done" and s.get("rc") == 0
                 snap = f", snapshot {esc(s['snapshot'])}" if s.get("snapshot") else ", no snapshot"
-                oom = any("OUT OF MEMORY" in x for x in s.get("log", []))
+                oom = any("OUT OF MEMORY" in x or "killed by signal (Killed)" in x for x in s.get("log", []))   # dpkg-deb OOM-killed (2.64.1)
                 if oom:
                     snap += (" <span class='badge bad'>ran out of memory</span> <span class=muted>give the container more memory "
                              "for the update (Proxmox &gt; Resources &gt; Memory, it can go back afterwards), then Install again</span>")

@@ -105,6 +105,12 @@ def today_page(q):
     if fh:
         earlier += ("<p class=muted>Left out after Start fresh: " + esc(", ".join(f"{m} ({n} from before)" for m, n in sorted(fh.items())))
                     + ". Anything that happens again there still shows.</p>")
+    incs = d.get("incidents") or []
+    if incs:      # hub 2.67.1: alerts that started together at one office
+        earlier = ("<p style='margin:0 0 8px'>" + "<br>".join(
+            f"<span class='badge {'bad' if not i.get('end') else ''}'>{'incident, ongoing' if not i.get('end') else 'incident'}</span> "
+            f"{who(i)}<a href='/incident?id={quote(i['id'])}'>{esc(i['site'])}, {_hm(i['start'])}: {i['alerts']} alerts</a> "
+            f"<span class=muted>likely {esc(i['cause'])}</span>" for i in incs[:5]) + "</p>") + earlier
     h.append(f"<div class=card><h2>What broke</h2>{''.join(rows) or '<div class=empty>Nothing broke.</div>'}{more}{earlier}</div>")
 
     # 3. what the hub did by itself
@@ -123,27 +129,12 @@ def today_page(q):
                     f"{who(p)}<b>{p['servers']} server{'s' if p['servers'] != 1 else ''}</b> · {esc(word)}"
                     + (f"<div class=muted>skipped (offline): {esc(', '.join(p['offline']))}</div>" if p["offline"] else "")
                     + f"</div><a href='/customer?c={quote(p['customer'])}&tab=patch'>Details</a></div>"))
-    for e in d["auto_actions"]:
-        if e.get("action") == "patch-night":
-            continue
-        what = T.AUTO_ACTION_NAMES.get(e.get("action"), e.get("action", ""))
-        if e.get("fix"):
-            import fixes
-            ft = fixes.FIXES.get(e["fix"], (e["fix"],))[0]
-            what = AUTOHEAL_TITLES.get(e["fix"]) or re.sub(r"\s*'?\{\w+\}'?", "", ft).strip() or e["fix"]
-        bad = e.get("stage") in ("failed", "error")
-        word = "failed" if bad else "done"
-        if e.get("action") == "health-test":
-            nf = e.get("failed") if "failed" in e else (int((re.search(r"(\d+) failed", str(e.get("result", ""))) or [0, 0])[1]))
-            nw = e.get("warned") if "warned" in e else (int((re.search(r"(\d+) warnings", str(e.get("result", ""))) or [0, 0])[1]))
-            bad = bool(nf)
-            word = f"{nf} not working" if nf else f"{nw} warning{'s' if nw != 1 else ''}" if nw else "all OK"
-            if nw and not nf:
-                bad = None
-        did.append((e["_t"], f"<div class=alert><span class='badge {'bad' if bad else 'warn' if bad is None else 'ok'}'>{word}</span>"
-                    f"<div class=what>{who(e)}<b>{esc(e.get('machine') or cust_label(e.get('customer', '')) or 'Hub')}</b> · {esc(what)}"
-                    f"<div class=muted>{esc(str(e.get('result') or e.get('step') or '')[:160])}</div></div>"
-                    f"<span class=when>{_hm(e['_t'])}</span></div>"))
+    for g in d["auto_actions"]:       # grouped in today.py (hub 2.64.1), so the app shows the same lines
+        e, bad = g, g.get("bad")
+        did.append((g["_t"], f"<div class=alert><span class='badge {'bad' if bad else 'warn' if bad is None else 'ok'}'>{esc(g['word'])}</span>"
+                    f"<div class=what>{who(e)}<b>{esc(g['who'])}</b> · {esc(g['title'])}"
+                    f"<div class=muted>{esc(g['detail'][:400])}</div></div>"
+                    f"<span class=when>{_hm(g['_t'])}</span></div>"))
     rs = d["restarts"]
     if rs:
         names = ", ".join(f"{r['machine']} ({_hm(r['t'])})" for r in rs[:12]) + (f" and {len(rs) - 12} more" if len(rs) > 12 else "")

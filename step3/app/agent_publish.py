@@ -188,17 +188,7 @@ def update_customer(customer, user):
     if not todo:
         return [f"every online machine is already on {AGENT_VERSION}"]
     s = agent_update.script(customer, wait=False)
-    res = []
-    for m in todo:
-        try:
-            A.machine_ip(customer, m)
-            A._ps(customer, m, s)
-            A.audit({"customer": customer, "machine": m, "action": "fix", "fix": "update-agent", "stage": "done",
-                     "user": user, "result": "started (after publish)"})
-            res.append(f"{m}: started")
-        except Exception as e:
-            res.append(f"{m}: failed ({str(e)[:80]})")
-    return res
+    return agent_update.start(customer, todo, s, user, "after publish")
 
 
 def publish_and_update(customer, user):

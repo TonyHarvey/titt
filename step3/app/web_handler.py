@@ -169,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
             return __import__("logs").handle_push(self)
         if self.path.startswith("/sd/"):
             return self._sd()
+        if self.path.startswith("/site/v1/"):      # hub 2.69.0: the site helper (site's bearer token, like /sd)
+            return __import__("site_setup").handle(self, "GET")
         if self._redirected():
             return
         if urlparse(self.path).path.startswith("/api/"):
@@ -268,18 +270,89 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        m_on = re.fullmatch(r"/onboard/([a-z][a-z0-9-]{1,29})\.sh", u.path)
+        m_sj = re.fullmatch(r"/site-join/([a-z][a-z0-9-]{1,39})\.cmd", u.path)
+        if m_sj and m_sj.group(1) in customers():         # hub 2.75.0: one set-up file for every PC at a site
+            import site_ready
+            try:
+                got = site_ready.join_file(m_sj.group(1))
+            except Exception as e:
+                logging.exception("site set-up file failed")
+                got, err = None, str(e)
+            else:
+                err = "There's no set-up file for this site now: press Put the agent on every PC on Customer > Agents."
+            data = (got[1] if got else err.encode())
+            self.send_response(200 if got else 404)
+            self.send_header("Content-Type", "application/octet-stream" if got else "text/plain; charset=utf-8")
+            if got:
+                self.send_header("Content-Disposition", f"attachment; filename={got[0]}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        m_pc = re.fullmatch(r"/pc-setup/([0-9a-f]{8})\.cmd", u.path)
+        if m_pc:                                      # hub 2.74.0: one PC's set-up file (no site box)
+            import pc_vpn
+            try:
+                got = pc_vpn.setup_file(m_pc.group(1))
+            except Exception as e:
+                logging.exception("PC set-up file failed")
+                got = None
+                err = str(e)
+            else:
+                err = "That PC's set-up file is gone (the PC is set up, or it was removed)."
+            if not got:
+                data = err.encode()
+                self.send_response(404)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            fname, data = got
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f"attachment; filename={fname}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        m_on = re.fullmatch(r"/onboard/([a-z][a-z0-9-]{1,29})\.(sh|ps1)", u.path)
         if m_on:
             import onboard
             data = onboard.installer(m_on.group(1))
+            if data is not None and m_on.group(2) == "ps1":        # hub 2.72.0: Hyper-V or Windows services site box
+                import site_install
+                data = ("\ufeff" + site_install.ps_script(m_on.group(1), data.decode())).encode("utf-8")
+            elif data is not None:                                   # hub 2.77.0: the Docker site box has its own script
+                import site_install
+                data = site_install.sh_script(m_on.group(1), data.decode()).encode()
             if data is None:
                 self.send_response(404)
                 self.end_headers()
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "text/x-shellscript")
-            self.send_header("Content-Disposition", f"attachment; filename=site-install-{m_on.group(1)}.sh")
+            ext = m_on.group(2)
+            self.send_header("Content-Type", "text/x-shellscript" if ext == "sh" else "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", f"attachment; filename={'site-install' if ext == 'sh' else 'TITT-Site'}-{m_on.group(1)}.{ext}")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path.startswith("/snapshots/"):      # hub 2.66.0: Settings > Hub health > Test snapshot
+            import snapshot
+            name = u.path[len("/snapshots/"):]
+            p_ = snapshot.path_of(name)
+            if not p_:
+                self.send_error(404, "Snapshot not found")
+                return
+            with open(p_, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -317,6 +390,9 @@ class Handler(BaseHTTPRequestHandler):
                 active, body, refresh = "today", notice(q.get("msg", "")) + today_page(q), True
             elif u.path == "/machine":
                 active, body = "machine", machine_page(q, q.get("msg", ""))
+            elif u.path == "/incident":      # hub 2.67.0: one incident's timeline (incidents.py)
+                import incidents
+                active, body = "customer", incidents.page(q.get("id", ""))
             elif u.path == "/customer":
                 active, body = "customer", customer_page(q, q.get("msg", ""))
             elif u.path == "/settings":
@@ -426,10 +502,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _sd(self):
-        """Prometheus http_sd for the site (hub 2.25.0): machines the hub added. Bearer token, no web login, no https redirect."""
+        """Prometheus http_sd for the site (hub 2.25.0): machines the hub added. Bearer token, no web login, no https redirect.
+        /sd/direct (hub 2.74.0, from this hub only): the hub's own Prometheus, for PCs of customers with no site box."""
         import discovery
-        m = re.fullmatch(r"/sd/([a-z0-9-]{1,40})/(windows|linux)", urlparse(self.path).path)
-        body = discovery.sd_targets(m.group(1), m.group(2), self.headers.get("Authorization", ""), self.client_address[0]) if m and m.group(1) in customers() else None
+        path = urlparse(self.path).path
+        if path == "/sd/direct":
+            body = __import__("pc_vpn").sd_direct() if self.client_address[0] == "127.0.0.1" else None
+        else:
+            m = re.fullmatch(r"/sd/([a-z0-9-]{1,40})/(windows|linux)", path)
+            body = discovery.sd_targets(m.group(1), m.group(2), self.headers.get("Authorization", ""), self.client_address[0]) if m and m.group(1) in customers() else None
         if body is None:
             self.send_response(403)
             self.end_headers()
@@ -446,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
             return __import__("agent_jobs").handle(self)
         if self.path.startswith("/logs/v1/"):       # hub 2.62.0: Linux log senders
             return __import__("logs").handle_push(self)
+        if self.path.startswith("/site/v1/"):      # hub 2.69.0: the site helper's report
+            return __import__("site_setup").handle(self, "POST")
         if self._redirected():
             return
         if urlparse(self.path).path.startswith("/api/"):
@@ -551,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
                 res = agent_update.update_all(user, q.get("c") or None)
                 q["m"] = ""
                 raise A.ActionError("Agent update: " + "; ".join(r.rstrip(".") for r in res) + "."
-                                    + (" Badges clear within a few minutes." if any(r.endswith(": started") for r in res) else ""))
+                                    + (" Badges clear within a few minutes." if any(": started" in r for r in res) else ""))
             if path == "/actions/wol-all":
                 import wol
                 res = wol.setup_all_workstations(q.get("c", ""), user)
@@ -616,11 +699,45 @@ class Handler(BaseHTTPRequestHandler):
                     raise A.ActionError(f"Downloading done; upgrade to {ver} started. The page restarts in about 20 seconds; refresh it to see the result.")
                 except G.UpdateError as e:
                     raise A.ActionError(str(e))
+            if path == "/actions/test-snapshot":
+                import snapshot
+                q["back"] = "settings"
+                ok = snapshot.start(sys.modules["investigate_web"], user, q.get("anon") == "1")
+                raise A.ActionError("Recording a test snapshot. It takes a minute or two: this page refreshes by itself."
+                                    if ok else "A snapshot is already being recorded.")
             if path == "/actions/healthtest":
                 import healthtest
                 ok = healthtest.start(sys.modules["investigate_web"], user, q.get("machines") == "1")
                 raise A.ActionError("Health test started. It takes about a minute: this page refreshes by itself."
                                     if ok else "A health test is already running.")
+            if path == "/actions/extras":         # hub 2.76.0: site extras as forms (the site helper applies them)
+                import extras
+                cust_ = q.get("c", "")
+                if cust_ not in customers():
+                    raise A.ActionError("Unknown customer.")
+                q["back"] = "agents"
+                try:
+                    raise A.ActionError(extras.action(cust_, q, user))
+                except ValueError as e:
+                    raise A.ActionError(str(e))
+            if path == "/actions/site-ready":     # hub 2.75.0: Getting this site ready, Put the agent on every PC
+                import site_ready
+                cust_ = q.get("c", "")
+                if cust_ not in customers():
+                    raise A.ActionError("Unknown customer.")
+                q["back"] = "agents"
+                try:
+                    raise A.ActionError(site_ready.action(cust_, q, user))
+                except ValueError as e:
+                    raise A.ActionError(str(e))
+            if path == "/actions/pc-vpn":        # hub 2.74.0: PCs with their own VPN (no site box)
+                import pc_vpn
+                if q.get("c", "") not in customers():
+                    raise A.ActionError("Unknown customer.")
+                try:
+                    raise A.ActionError(pc_vpn.action(q, user))
+                except (ValueError, RuntimeError, OSError) as e:
+                    raise A.ActionError(str(e))
             if path == "/actions/phone-vpn":
                 import phone_vpn
                 try:
@@ -713,6 +830,13 @@ class Handler(BaseHTTPRequestHandler):
                 import onboard
                 q["m"] = ""
                 raise A.ActionError(onboard.action(q, user, customers()))
+            if path == "/actions/site-setup":      # hub 2.69.0
+                import site_setup
+                cust_ = q.get("c", "")
+                if cust_ not in customers():
+                    raise A.ActionError("Unknown customer.")
+                q["m"] = ""
+                raise A.ActionError(site_setup.action(cust_, q, user))
             if path == "/actions/discovery":
                 import discovery
                 cust_ = q.get("c", "")
@@ -740,6 +864,17 @@ class Handler(BaseHTTPRequestHandler):
                 q["m"] = ""
                 on = q.get("on") == "1"
                 raise A.ActionError(f"Report a PC problem {'on' if on else 'off'}: " + "; ".join(selfhelp.switch(cust_, on, user)))
+            if path == "/actions/firewall-all":
+                import firewall
+                cust_ = q.get("c", "")
+                if cust_ not in customers():
+                    raise A.ActionError("Unknown customer.")
+                q["m"] = ""
+                params = {k: q.get(k, "").strip() for k in ("op", "rule", "kind", "exe", "ports", "protocol", "remote", "addresses",
+                                                             "profiles", "direction", "why") if q.get(k)}
+                verb = "Remove" if params.get("op") == "remove" else "Add"
+                raise A.ActionError(f"{verb} firewall exception {params.get('rule', '')}: "
+                                    + "; ".join(firewall.run_all(cust_, params, user, servers=q.get("servers") == "1")))
             if path == "/actions/uninstall-all":
                 import fixes
                 cust_ = q.get("c", "")
@@ -854,6 +989,14 @@ class Handler(BaseHTTPRequestHandler):
                     msg = expected_off.set_(cust, inst, q.get("on") == "1", q.get("days", ""), user)
                 except ValueError as e:
                     msg = str(e)
+            elif path == "/actions/nettest":      # hub 2.67.0: Machine > Health > Test the network from this PC
+                import nettest
+                try:
+                    started = nettest.start(cust, inst, user, q.get("extra", ""))
+                except ValueError as e:
+                    raise A.ActionError(str(e))
+                msg = ("Network test started on " + inst.split(":")[0] + ": about a minute." if started
+                       else "A network test is already running on " + inst.split(":")[0] + ".")
             elif path == "/actions/diskscan":
                 import diskspace
                 msg = diskspace.start(cust, inst, q.get("volume", ""), user)
@@ -862,7 +1005,9 @@ class Handler(BaseHTTPRequestHandler):
                 msg = (firmware.approve if q.get("op") == "approve" else firmware.cancel)(cust, inst, user)
             elif path == "/actions/fix":
                 import fixes
-                params = {k: q.get(k, "").strip() for k in ("service", "volume", "vm", "process", "member", "package", "account", "nic", "fresh", "program", "confirm", "logs", "days") if q.get(k)}
+                params = {k: q.get(k, "").strip() for k in ("service", "volume", "vm", "process", "member", "package", "account", "nic", "fresh", "program", "confirm", "logs", "days",
+                                                             "rule", "kind", "exe", "ports", "protocol", "remote", "addresses",
+                                                             "profiles", "direction", "why") if q.get(k)}
                 out = fixes.run(cust, inst, q.get("fix", ""), params, user)
                 msg = "Done: " + out.strip()
             else:
