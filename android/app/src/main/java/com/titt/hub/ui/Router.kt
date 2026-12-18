@@ -44,7 +44,9 @@ class Router(
     }
 
     companion object {
-        val FILES = listOf("/reports/file", "/docs.md", "/docs.html", "/hub.crt", "/github/agent.zip", "/onboard/", "/phone-vpn/")
+        val FILES = listOf("/reports/file", "/docs.md", "/docs.html", "/hub.crt", "/github/agent.zip", "/onboard/", "/phone-vpn/",
+            // hub 2.74-2.75: set-up files for a PC or a site; 2.66: test snapshots; 2.60: saved recording CSV
+            "/site-join/", "/pc-setup/", "/snapshots/", "/wifi-gpo.ps1", "/perf-rec.csv")
 
         fun queryOf(h: String): Map<String, String> = h.substringAfter("?", "").split("&").filter { it.contains("=") }.associate {
             Uri.decode(it.substringBefore("=")) to Uri.decode(it.substringAfter("=").replace("+", " "))

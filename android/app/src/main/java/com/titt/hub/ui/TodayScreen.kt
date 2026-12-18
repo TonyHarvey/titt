@@ -91,6 +91,19 @@ fun TodayScreen(openMachine: (String, String) -> Unit) {
                 }
                 item {
                     TittCard(title = "What broke") {
+                        // hub 2.67.1: alerts that started together at one office are one incident, with a timeline
+                        val router = LocalRouter.current
+                        d.arr("incidents").take(5).forEach { i ->
+                            val open = i.str("end").isEmpty()
+                            ListRow(onClick = { router.go("/incident?id=" + android.net.Uri.encode(i.str("id"))) }) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${i.str("site")}, ${hm(i.num("start"))}: ${(i.num("alerts") ?: 0.0).toInt()} alerts at once",
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Muted("Likely " + i.str("cause"))
+                                }
+                                Badge(if (open) "incident, ongoing" else "incident", if (open) Tone.Bad else Tone.Plain)
+                            }
+                        }
                         if (broke.isEmpty()) Empty("Nothing broke.")
                         broke.take(30).forEach { r ->
                             val (word, tone) = when (r.str("state")) {
@@ -108,7 +121,7 @@ fun TodayScreen(openMachine: (String, String) -> Unit) {
                     }
                 }
                 item {
-                    TittCard(title = "Fixed by TITT") {
+                    TittCard(title = "What TITT did by itself") {
                         val acts = d.arr("auto_actions")
                         if (autos.isEmpty() && acts.isEmpty()) Empty("Nothing needed doing.")
                         autos.forEach { r ->
@@ -126,13 +139,18 @@ fun TodayScreen(openMachine: (String, String) -> Unit) {
                             }
                         }
                         acts.forEach { e ->
+                            // hub 2.64.1 sends one line per action (the same action on many machines grouped) with its
+                            // title, outcome word and detail; older hubs send raw activity entries
+                            val title = e.str("title").ifEmpty { e.str("action").replace('-', ' ').replaceFirstChar { it.uppercase() } }
                             ListRow {
                                 Column(Modifier.weight(1f)) {
-                                    Text(e.str("action").replace('-', ' ').replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
-                                    Muted(e.str("machine").ifEmpty { e.str("customer") } + " " + e.str("result").take(120))
+                                    Text(title, style = MaterialTheme.typography.titleMedium)
+                                    Muted(e.str("who").ifEmpty { e.str("machine").ifEmpty { e.str("customer") } } + " · " +
+                                        e.str("detail").ifEmpty { e.str("result") }.take(160))
                                 }
-                                val bad = e.str("stage") in setOf("failed", "error")
-                                Badge(if (bad) "failed" else "done", if (bad) Tone.Bad else Tone.Ok)
+                                val bad = e.str("stage") in setOf("failed", "error") || e.str("bad") == "true"
+                                val word = e.str("word").ifEmpty { if (bad) "failed" else "done" }
+                                Badge(word, if (bad) Tone.Bad else if (e.containsKey("bad") && e.str("bad").isEmpty()) Tone.Warn else Tone.Ok)
                             }
                         }
                         val rs = d.arr("restarts")
@@ -151,6 +169,9 @@ private fun NeedRow(n: Int, x: JsonObject, openMachine: (String, String) -> Unit
     val bad = (x.num("score") ?: 0.0) >= 80
     val labels = x.obj("labels").toStringMap()
     val target = labels["customer"]?.let { c -> labels["instance"]?.let { c to it } } ?: machineFromLink(x.str("link"))
+    val router = LocalRouter.current
+    // hub 2.67.1: an incident (or another item that isn't one machine) has its own link and button label
+    val pageLink = x.str("link").takeIf { target == null && it.startsWith("/") }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         val (fg, bg) = toneColors(if (bad) Tone.Bad else Tone.Warn)
         Box(Modifier.size(26.dp).background(bg, CircleShape), contentAlignment = Alignment.Center) {
@@ -167,6 +188,8 @@ private fun NeedRow(n: Int, x: JsonObject, openMachine: (String, String) -> Unit
                     }
                 } else if (target != null) {
                     Button(onClick = { openMachine(target.first, target.second) }) { Text("Open") }
+                } else if (pageLink != null) {
+                    Button(onClick = { router.go(pageLink) }) { Text(x.str("label").ifEmpty { "Open" }, maxLines = 1) }
                 }
                 if (labels["alertname"] != null) OutlinedButton(onClick = { onIgnore(labels) }) { Text("Ignore") }
             }
