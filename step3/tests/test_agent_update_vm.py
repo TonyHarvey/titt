@@ -12,7 +12,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", "app")
 TMP = tempfile.mkdtemp(prefix="agent-update-vm-test-")
-os.environ.update(STATE_DIR=os.path.join(TMP, "state"), CONFIG_DIR=os.path.join(TMP, "state"))
+os.environ.update(STATE_DIR=os.path.join(TMP, "state"), CONFIG_DIR=os.path.join(TMP, "state"),
+                  REMOTE_CONF=os.path.join(TMP, "state", "remote.json"))  # not /etc/alert-assistant: CI isn't root
 os.makedirs(os.environ["STATE_DIR"])
 sys.path.insert(0, APP)
 
