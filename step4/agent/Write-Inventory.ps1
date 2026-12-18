@@ -4,7 +4,7 @@
 #>
 param([string]$OutDir = "C:\ProgramData\monitoring\textfile")
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.0"
+$AgentVersion = "1.9.2"
 $lines = New-Object System.Collections.Generic.List[string]
 
 function Esc([string]$s) {
@@ -124,7 +124,9 @@ try {
 
 # --- network cards, for Wake-on-LAN (the hub remembers these while the machine is off) ---
 $cs = Get-CimInstance Win32_ComputerSystem
-$lines.Add("monitoring_is_virtual $([int]("$($cs.Model) $($cs.Manufacturer)" -match 'Virtual|VMware|KVM|Xen'))")
+$lines.Add("monitoring_is_virtual $([int]("$($cs.Model) $($cs.Manufacturer)" -match 'Virtual|VMware|KVM|Xen|QEMU|Proxmox|Parallels'))")
+# hub 2.69.0 / agent 1.9.0: the computer's own name, so the hub follows a rename (the site may still list it by an old one)
+Add "monitoring_computer_info" @{ computer = "$env:COMPUTERNAME"; domain = "$($cs.Domain)"; in_domain = "$([int][bool]$cs.PartOfDomain)" } 1
 Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.MacAddress } | ForEach-Object {
   $ip = (Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
   $mac = ($_.MacAddress -replace '-', ':').ToUpper()

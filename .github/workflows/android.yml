@@ -11,6 +11,9 @@ permissions:
   contents: write
 jobs:
   build:
+    # Off unless the repo variable USE_ACTIONS is true (Settings > Secrets and variables > Actions > Variables),
+    # so nothing uses paid minutes by itself. Run workflow by hand still works. Without Actions: tools/release.sh.
+    if: vars.USE_ACTIONS == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     defaults:
       run:

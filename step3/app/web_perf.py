@@ -69,8 +69,9 @@ def _recordings_card(cust, inst, sel, csrf, open_id=""):
     for r in recs[:50]:
         kind = "live" if r.get("kind") == "live" else dict(RANGE_TABS).get(r.get("kind"), r.get("kind", ""))
         span = f"{_uk(r['start']):%d %b %H:%M} to {_uk(r['end']):%d %b %H:%M}" if r.get("start") else ""
+        hl = ' style="background:var(--accent-soft)"' if r['id'] == open_id else ''   # no backslash in f-string (Python 3.11)
         rows.append(
-            f"<tr{' style=\"background:var(--accent-soft)\"' if r['id'] == open_id else ''}>"
+            f"<tr{hl}>"
             f"<td><a href='/machine?m={quote(sel)}&tab=perf&rec={r['id']}'><b>{esc(r['name'])}</b></a>"
             + (f"<div class=muted style='font-size:13px'>{esc(r['note'])}</div>" if r.get("note") else "")
             + f"<div class='muted show-s' style='font-size:12.5px'>{esc(span)}</div></td><td><span class='badge{' ok' if kind == 'live' else ''}'>{esc(kind)}</span></td>"

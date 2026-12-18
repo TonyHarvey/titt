@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,10 +187,17 @@ fun Empty(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium
     modifier = Modifier.padding(vertical = 6.dp))
 
 @Composable
-fun ErrorBox(text: String, onRetry: (() -> Unit)? = null) {
+fun ErrorBox(text: String, onRetry: (() -> Unit)? = null) = TaggedBox(text, "error", onRetry)
+
+/** A red box that isn't a load error (e.g. "Restart currently blocked"), so the app tour doesn't count it. */
+@Composable
+fun NoticeBox(text: String) = TaggedBox(text, "blocked", null)
+
+@Composable
+private fun TaggedBox(text: String, tag: String, onRetry: (() -> Unit)?) {
     val (fg, bg) = toneColors(Tone.Bad)
     Column(
-        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(14.dp),
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(14.dp).testTag(tag),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(text, color = fg, style = MaterialTheme.typography.bodyMedium)
@@ -239,6 +247,14 @@ fun hm(unix: Double?): String {
     if (unix == null) return ""
     val z = java.time.Instant.ofEpochSecond(unix.toLong()).atZone(java.time.ZoneId.systemDefault())
     return "%02d:%02d".format(z.hour, z.minute)
+}
+
+/** "14:05" today, else "Tue 16 Dec 03:29". */
+fun dayHm(unix: Double?): String {
+    if (unix == null) return ""
+    val z = java.time.Instant.ofEpochSecond(unix.toLong()).atZone(java.time.ZoneId.systemDefault())
+    if (z.toLocalDate() == java.time.LocalDate.now()) return hm(unix)
+    return z.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM HH:mm", java.util.Locale.UK))
 }
 
 fun hostOf(instance: String) = instance.substringBefore(":")

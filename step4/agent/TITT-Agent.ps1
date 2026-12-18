@@ -32,7 +32,7 @@ param(
   [switch]$Once                # one round only (for testing)
 )
 $ErrorActionPreference = "Stop"
-$AgentVersion = "1.8.0"
+$AgentVersion = "1.9.2"
 $IsWin = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows
 $Base = if ($env:TITT_AGENT_DIR) { $env:TITT_AGENT_DIR } else { "C:\ProgramData\monitoring\agent" }
 $ConfFile = Join-Path $Base "agent.json"

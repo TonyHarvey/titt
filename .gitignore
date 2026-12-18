@@ -7,3 +7,7 @@ __pycache__/
 github.json
 hub_password
 *.key
+dist/
+
+# hub state written by tests run from the repo (incidents.py before 2.78.1)
+incident-pending.json

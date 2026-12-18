@@ -268,7 +268,8 @@ def programs(cust, inst=None):
     then said "wasn't installed". A machine that's offline uses its last inventory from the past 3 days."""
     from common import prom
     c = cust.replace('"', "")
-    sel = f'customer="{c}"' + (f',instance="{inst}"' if inst else "")
+    # job="windows": an old extra scrape job for the same PC (e.g. "10.0.80.2:9182") would list every program twice
+    sel = f'customer="{c}",job="windows"' + (f',instance="{inst}"' if inst else "")
     out = {}
     now = prom(f"monitoring_software_info{{{sel}}}")
     live = {l.get("instance") for l, _ in now}

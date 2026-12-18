@@ -143,12 +143,21 @@ def email_block(cust, inst, esc, until=None, hub_url=""):
 # ------------------------------------------------------------------ did the fix work?
 VERIFY_AFTER = 30 * 60
 VERIFY_UNTIL = 90 * 60
+# Only fixes that repair something can be judged by the errors in the log afterwards (hub 2.64.1). Checks, set-ups,
+# agent updates and clean-ups aren't aimed at an error, so comparing unrelated errors (DCOM 10016, .NET 1022) before
+# and after them called a fine agent update "failed". Clearing the event logs would always look like a success.
+VERIFY_FIXES = {
+    "restart-service", "av-signatures", "defender-realtime", "firewall-on", "refresh-updates", "repair-windows-update",
+    "install-updates", "restart-overdue", "run-monitoring-tasks", "resync-time", "dns-use-dcs", "dns-automatic",
+    "dns-refresh", "gpupdate", "clear-print-queue", "repair-system-files", "disable-app-service", "enable-app-service",
+    "stop-process", "force-ad-sync", "repair-textfile", "repair-disk", "update-driver", "update-apps",
+}
 
 
 def _signatures(cust, machine, start, end):
     """{'Provider id' or first words: count} of the machine's error lines in the window."""
     try:
-        rows = L.query(L.selector(cust, machine, "error"), start, end, limit=2000)
+        rows = L.query(L.not_harmless(L.selector(cust, machine, "error")), start, end, limit=2000)
     except Exception:
         return {}
     out = {}
@@ -187,6 +196,8 @@ def verify_fixes(now=None):
     out = []
     for e in A.audit_tail(3000):
         if e.get("action") not in ("fix", "autoheal") or e.get("stage") != "done" or not e.get("machine"):
+            continue
+        if e.get("fix") not in VERIFY_FIXES:
             continue
         try:
             t = datetime.fromisoformat(e["time"]).timestamp()

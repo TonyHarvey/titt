@@ -87,7 +87,7 @@ def build(cust):
         network.append({"name": l.get("name") or l.get("instance", ""), "what": f"ping ({l.get('kind', '')})", "site": l.get("site", ""),
                         "online": v == 1, "server": l.get("instance", "")})
     sw = defaultdict(lambda: {"versions": set(), "machines": set(), "publisher": ""})
-    for l, _ in _rows(lo("monitoring_software_info", "3d")):
+    for l, _ in _rows(f'last_over_time(monitoring_software_info{{{s},job="windows"}}[3d])'):
         n = l.get("name", "")
         if not n or n.startswith(NOISE_SW):
             continue

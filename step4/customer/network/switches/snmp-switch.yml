@@ -1,0 +1,113 @@
+# snmp_exporter modules for managed switches (hub 2.67.0, site map). Standard MIBs every managed switch has:
+#   bridge - which MAC address was last seen on which port (BRIDGE-MIB and Q-BRIDGE-MIB forwarding tables)
+#   lldp   - which switch, router, phone or access point is plugged into each port (LLDP-MIB neighbours)
+# The switch job asks for module=if_mib,bridge,lldp in one go (port names, up/down, speed, errors come from if_mib).
+# OctetString values come as hex (0x...); the hub decodes them (an LLDP port id can be a name or a MAC address).
+modules:
+  bridge:
+    walk:
+      - 1.3.6.1.2.1.17.1.4.1.2      # dot1dBasePortIfIndex: bridge port number -> ifIndex
+      - 1.3.6.1.2.1.17.4.3.1.2      # dot1dTpFdbPort: MAC -> bridge port (switches without VLANs)
+      - 1.3.6.1.2.1.17.4.3.1.3      # dot1dTpFdbStatus: 3 learned, 4 the switch's own address
+      - 1.3.6.1.2.1.17.7.1.2.2.1.2  # dot1qTpFdbPort: (VLAN, MAC) -> bridge port (switches with VLANs)
+      - 1.3.6.1.2.1.17.7.1.2.2.1.3  # dot1qTpFdbStatus
+    metrics:
+      - name: dot1dBasePortIfIndex
+        oid: 1.3.6.1.2.1.17.1.4.1.2
+        type: gauge
+        help: The interface (ifIndex) of each bridge port
+        indexes:
+          - labelname: dot1dBasePort
+            type: gauge
+      - name: dot1dTpFdbPort
+        oid: 1.3.6.1.2.1.17.4.3.1.2
+        type: gauge
+        help: Bridge port a MAC address was last seen on
+        indexes:
+          - labelname: mac
+            type: PhysAddress48
+      - name: dot1dTpFdbStatus
+        oid: 1.3.6.1.2.1.17.4.3.1.3
+        type: gauge
+        help: 3 learned, 4 self, 5 mgmt
+        indexes:
+          - labelname: mac
+            type: PhysAddress48
+      - name: dot1qTpFdbPort
+        oid: 1.3.6.1.2.1.17.7.1.2.2.1.2
+        type: gauge
+        help: Bridge port a MAC address was last seen on, per VLAN
+        indexes:
+          - labelname: vlan
+            type: gauge
+          - labelname: mac
+            type: PhysAddress48
+      - name: dot1qTpFdbStatus
+        oid: 1.3.6.1.2.1.17.7.1.2.2.1.3
+        type: gauge
+        help: 3 learned, 4 self, 5 mgmt
+        indexes:
+          - labelname: vlan
+            type: gauge
+          - labelname: mac
+            type: PhysAddress48
+  lldp:
+    walk:
+      - 1.0.8802.1.1.2.1.3.2        # lldpLocChassisId (the switch's own MAC, to link switches together)
+      - 1.0.8802.1.1.2.1.3.7.1.3    # lldpLocPortId
+      - 1.0.8802.1.1.2.1.3.7.1.4    # lldpLocPortDesc
+      - 1.0.8802.1.1.2.1.4.1.1.5    # lldpRemChassisId
+      - 1.0.8802.1.1.2.1.4.1.1.7    # lldpRemPortId
+      - 1.0.8802.1.1.2.1.4.1.1.8    # lldpRemPortDesc
+      - 1.0.8802.1.1.2.1.4.1.1.9    # lldpRemSysName
+      - 1.0.8802.1.1.2.1.4.1.1.10   # lldpRemSysDesc
+    metrics:
+      - name: lldpLocChassisId
+        oid: 1.0.8802.1.1.2.1.3.2
+        type: OctetString
+        help: This switch's LLDP chassis id (usually its MAC address)
+      - name: lldpLocPortId
+        oid: 1.0.8802.1.1.2.1.3.7.1.3
+        type: OctetString
+        help: LLDP id of each local port
+        indexes:
+          - labelname: lldpLocPortNum
+            type: gauge
+      - name: lldpLocPortDesc
+        oid: 1.0.8802.1.1.2.1.3.7.1.4
+        type: DisplayString
+        help: LLDP description of each local port
+        indexes:
+          - labelname: lldpLocPortNum
+            type: gauge
+      - name: lldpRemChassisId
+        oid: 1.0.8802.1.1.2.1.4.1.1.5
+        type: OctetString
+        help: Chassis id of the neighbour on a port
+        indexes: &rem
+          - labelname: lldpRemTimeMark
+            type: gauge
+          - labelname: lldpRemLocalPortNum
+            type: gauge
+          - labelname: lldpRemIndex
+            type: gauge
+      - name: lldpRemPortId
+        oid: 1.0.8802.1.1.2.1.4.1.1.7
+        type: OctetString
+        help: The neighbour's own port id
+        indexes: *rem
+      - name: lldpRemPortDesc
+        oid: 1.0.8802.1.1.2.1.4.1.1.8
+        type: DisplayString
+        help: The neighbour's port description
+        indexes: *rem
+      - name: lldpRemSysName
+        oid: 1.0.8802.1.1.2.1.4.1.1.9
+        type: DisplayString
+        help: The neighbour's name
+        indexes: *rem
+      - name: lldpRemSysDesc
+        oid: 1.0.8802.1.1.2.1.4.1.1.10
+        type: DisplayString
+        help: The neighbour's description (model, phone make)
+        indexes: *rem

@@ -80,7 +80,8 @@ fun MachineScreen(customer: String, machine: String, onBack: () -> Unit) {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 2) {
                         val mod = Modifier.weight(1f)
-                        if (!up) Kpi("State", "Down", Tone.Bad, modifier = mod)
+                        if (m.obj("stopped").str("name").isNotEmpty()) Kpi("State", "Not checked", Tone.Warn, modifier = mod)
+                        else if (!up) Kpi("State", "Down", Tone.Bad, modifier = mod)
                         g.num("cpu")?.let { Kpi("CPU", "${it.toInt()}%", tone(it, 90.0, 101.0), g.num("cpu_24h")?.let { a -> "24h average ${a.toInt()}%" } ?: "", mod) }
                         g.num("memory")?.let { m ->
                             // page file (agent 1.6.2): Windows' swap; staying over 90% means short of memory even if RAM looks fine
@@ -110,8 +111,40 @@ fun MachineScreen(customer: String, machine: String, onBack: () -> Unit) {
                         }
                     }
                 }
+                // hub 2.68.0: the hub stopped checking it (dropped off its site's list): why, and what to do
+                val lost = m.obj("stopped")
+                if (lost.str("name").isNotEmpty()) item {
+                    NoticeBox("The hub stopped checking ${lost.str("name")} on ${dayHm(lost.num("last"))}. ${lost.str("why")} ${lost.str("fix")}")
+                }
                 val warn = m.str("fix_warning")
                 if (warn.isNotEmpty()) item { Notice(warn, Tone.Bad) {} }
+                // hub 2.67.0: where it's plugged in, and the last "Test the network from this PC"
+                val net = m.obj("network")
+                val nt = m.obj("nettest")
+                if (m.containsKey("nettest")) item {
+                    val router = LocalRouter.current
+                    val mq = android.net.Uri.encode("$customer|$machine")
+                    TittCard(title = "Network") {
+                        if (net.str("switch").isNotEmpty()) {
+                            Text("Plugged into ${net.str("switch")} port ${net.str("port")}" + (if (net.str("speed").isNotEmpty()) ", ${net.str("speed")}" else ""),
+                                style = MaterialTheme.typography.bodyMedium)
+                            if (net.str("moved_from").isNotEmpty()) Muted("Moved from ${net.str("moved_from")}")
+                            net.arr("hints").forEach { h -> Text(h.str("text"), color = toneColors(if (h.str("tone") == "bad") Tone.Bad else Tone.Warn).first,
+                                style = MaterialTheme.typography.bodyMedium) }
+                        } else Muted("Not seen on a managed switch (Wi-Fi, or the office has no managed switches).")
+                        when {
+                            nt.str("running") == "true" -> Muted("Network test running: about a minute.")
+                            nt.str("summary").isNotEmpty() -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                val t = when (nt.str("tone")) { "ok" -> Tone.Ok; "bad" -> Tone.Bad; else -> Tone.Warn }
+                                Badge(if (t == Tone.Ok) "healthy" else if (t == Tone.Bad) "problem" else "check", t)
+                                Text(nt.str("summary"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        if (nt.num("at") != null) Muted("Last tested ${dayHm(nt.num("at"))}" + (if (nt.str("by").isNotEmpty()) " by ${nt.str("by")}" else ""))
+                        NavRow("Test the network from this PC", "Wi-Fi or cable, router, internet, DNS, domain and speed, in about a minute") {
+                            router.go("/machine?m=$mq&tab=health&full=1&nettest=1") }
+                    }
+                }
                 m.num("fresh_since")?.let { t ->
                     val at = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.UK).format(java.util.Date((t * 1000).toLong()))
                     item { Muted("Started fresh $at: alerts from before it are left out. Undo under All fixes.") }
@@ -156,6 +189,7 @@ fun MachineScreen(customer: String, machine: String, onBack: () -> Unit) {
                         NavRow("Full health", "Crashes and blue screens, what changed, boot time, wear, drift, programs") { router.go("/machine?m=$mq&tab=health&full=1") }
                         NavRow("Performance", "CPU, memory, disk and network graphs, live view, busiest programs") { router.go("/machine?m=$mq&tab=perf") }
                         NavRow("Every fix", "All of the Fix it tab: services, programs, firewall, BitLocker, drivers") { router.go("/machine?m=$mq&tab=fix") }
+                        NavRow("Firewall exceptions", "Read this PC's exceptions live, allow a program or port, see what Windows is blocking") { router.go("/machine?m=$mq&tab=fix&fw=1") }
                         NavRow("Disk space", "What's filling each drive, and what you can clear") { router.go("/machine?m=$mq&tab=space") }
                         NavRow("Logs", "Its event log warnings and errors, searchable") { router.go("/machine?m=$mq&tab=logs") }
                         NavRow("Users & access", "Local admins, accounts, remote access") { router.go("/machine?m=$mq&tab=access") }
@@ -224,7 +258,7 @@ private fun RestartCard(customer: String, machine: String, blockers: List<String
     var busy by remember { mutableStateOf(false) }
     val name = hostOf(machine)
     TittCard(title = "Restart") {
-        if (blockers.isNotEmpty()) ErrorBox("Restart currently blocked: " + blockers.joinToString("; "))
+        if (blockers.isNotEmpty()) NoticeBox("Restart currently blocked: " + blockers.joinToString("; "))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("now" to "Now (2-min warning)", "19:00" to "19:00", "22:00" to "22:00", "00:00" to "00:00", "03:00" to "03:00", "06:00" to "06:00")
                 .forEach { (v, n) -> FilterChip(whenAt == v, { whenAt = v }, { Text(n) }) }

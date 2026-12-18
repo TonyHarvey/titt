@@ -386,10 +386,14 @@ def suggestions(doc, laptop=False):
         elif ext == "ost" and _away(doc, p) is not None:
             away.setdefault(p.split("\\")[2], [0, _away(doc, p)])[0] += s
         elif ext in ("ost", "pst") and s >= 2 * GB:
+            stale = ext == "ost" and age is not None and age > 60     # hub 2.64.1: Outlook hasn't opened it for 2 months
             add(s, f"Outlook {'mailbox cache' if ext == 'ost' else 'archive'}: {p.split(chr(92))[-1]}",
-                ("The offline copy of a mailbox. To shrink it, set Outlook's 'Mail to keep offline' to 1 year, or delete the "
+                (f"Not opened for {age:.0f} days, so {p.split(chr(92))[2]} may not use this PC any more (Windows didn't say when "
+                 "they last signed in). If they've left, delete the file or remove their profile; the mail is safe on the "
+                 "mail server." if stale else
+                 "The offline copy of a mailbox. To shrink it, set Outlook's 'Mail to keep offline' to 1 year, or delete the "
                  "file with Outlook closed (it downloads again)." if ext == "ost" else
-                 "An Outlook archive: personal mail. Ask the user before moving or deleting it."), p)
+                 "An Outlook archive: personal mail. Ask the user before moving or deleting it."), p, tone="warn" if stale else "mute")
         elif ext in ("bak", "trn", "tib", "tibx", "vbk", "vib") and s >= GB and (age or 0) > 30:
             add(s, f"Old backup file: {p.split(chr(92))[-1]}", f"Last changed {age:.0f} days ago. Check it's kept somewhere else, "
                 "then move or delete it.", p)

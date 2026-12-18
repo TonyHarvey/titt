@@ -3,15 +3,18 @@
 name: hub-checks
 on:
   pull_request:
-    paths: ["step3/**", "step4/agent/**", ".github/workflows/hub-checks.yml"]
+    paths: ["step3/**", "step4/agent/**", "step4/customer/site/**", ".github/workflows/hub-checks.yml"]
   push:
     branches-ignore: [main]
-    paths: ["step3/**", "step4/agent/**", ".github/workflows/hub-checks.yml"]
+    paths: ["step3/**", "step4/agent/**", "step4/customer/site/**", ".github/workflows/hub-checks.yml"]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   checks:
+    # Off unless the repo variable USE_ACTIONS is true (Settings > Secrets and variables > Actions > Variables),
+    # so nothing uses paid minutes by itself. Run workflow by hand still works. Without Actions: tools/release.sh.
+    if: vars.USE_ACTIONS == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,16 +28,44 @@ jobs:
           python3 step3/tests/test_store.py
           /tmp/t/bin/python step3/tests/test_agent_channel.py
           /tmp/t/bin/python step3/tests/test_diskspace.py
+          /tmp/t/bin/python step3/tests/test_firewall.py
           /tmp/t/bin/python step3/tests/test_pve_updates.py
+          /tmp/t/bin/python step3/tests/test_agent_update_vm.py
+          /tmp/t/bin/python step3/tests/test_fixed_wait.py
           /tmp/t/bin/python step3/tests/test_perf.py
-      - name: Logs and dashboards (with the real Loki)
+          /tmp/t/bin/python step3/tests/test_snapshot.py
+          /tmp/t/bin/python step3/tests/test_stopped.py
+          /tmp/t/bin/python step3/tests/test_app_api.py
+          /tmp/t/bin/python step3/tests/test_incidents.py
+      - name: Site map with the real snmp_exporter, Prometheus and simulated switches (snmpsim)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(curl -fsSL https://api.github.com/repos/grafana/loki/releases/latest | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])')
+          python3 -m venv /tmp/sim && /tmp/sim/bin/pip install -q snmpsim cryptography
+          v=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/prometheus/snmp_exporter/releases/latest | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"][1:])')
+          curl -fsSL "https://github.com/prometheus/snmp_exporter/releases/download/v$v/snmp_exporter-$v.linux-amd64.tar.gz" | tar xz -C /tmp
+          curl -sSL https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz | tar xz -C /tmp
+          SNMP_EXPORTER=/tmp/snmp_exporter-$v.linux-amd64 PROMETHEUS=/tmp/prometheus-3.1.0.linux-amd64/prometheus \
+            SNMPSIM=/tmp/sim/bin/snmpsim-command-responder /tmp/t/bin/python step3/tests/test_sitemap_snmp.py
+      - name: Logs and dashboards (with the real Loki)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # signed in, so a busy shared runner IP doesn't hit GitHub's anonymous rate limit (403)
+          v=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/grafana/loki/releases/latest | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])')
           curl -fsSL -o /tmp/loki.zip "https://github.com/grafana/loki/releases/download/$v/loki-linux-amd64.zip"
           unzip -q /tmp/loki.zip -d /tmp/loki && chmod +x /tmp/loki/loki-linux-amd64
           LOKI_BIN=/tmp/loki/loki-linux-amd64 /tmp/t/bin/python step3/tests/test_logs.py
+      - name: Site helper with a real Prometheus and promtool (hub 2.69.0)
+        run: |
+          [ -x /tmp/prometheus-3.1.0.linux-amd64/prometheus ] || curl -sSL https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz | tar xz -C /tmp
+          /tmp/t/bin/pip install -q pyyaml
+          python3 -m py_compile step4/customer/site/titt_site.py
+          python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y -qq python3-yaml
+          PROMETHEUS_DIR=/tmp/prometheus-3.1.0.linux-amd64 /tmp/t/bin/python step3/tests/test_site_setup.py
       - name: Alert rules (promtool check + rule unit tests)
         run: |
           curl -sSL https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz | tar xz -C /tmp
           /tmp/prometheus-3.1.0.linux-amd64/promtool check rules step3/hub-config/*_rules.yml
           cd step3/tests && /tmp/prometheus-3.1.0.linux-amd64/promtool test rules *.test.yml
+          cd ../.. && PROMTOOL=/tmp/prometheus-3.1.0.linux-amd64/promtool python3 step3/tests/test_disk_verdict.py

@@ -74,8 +74,9 @@ def installer_path(cust):
     return os.path.join(DIR, f"{cust}-site-install.sh")
 
 
-def networks(text):
-    """'192.168.50.0/24, 192.168.51.0/24' -> ['192.168.50.0/24', ...] (private, /8 /16 or /24 only)."""
+def networks(text, required=True, any_prefix=False):
+    """'192.168.50.0/24, 192.168.51.0/24' -> ['192.168.50.0/24', ...] (private, /8 /16 or /24 only; with any_prefix,
+    as a site reports them, /8 to /30)."""
     out = []
     for part in re.split(r"[\s,;]+", (text or "").strip()):
         if not part:
@@ -84,19 +85,19 @@ def networks(text):
             n = ipaddress.ip_network(part, strict=False)
         except ValueError:
             raise ValueError(f"'{part}' isn't a network like 192.168.50.0/24")
-        if n.version != 4 or not n.is_private or n.prefixlen not in (8, 16, 24):
+        if n.version != 4 or not n.is_private or (n.prefixlen not in (8, 16, 24) and not (any_prefix and 8 <= n.prefixlen <= 30)):
             raise ValueError(f"{part}: use a private network ending /24, /16 or /8")
         if n.overlaps(ipaddress.ip_network("10.99.0.0/24")):
             raise ValueError(f"{part} overlaps the hub's VPN range 10.99.0.0/24")
         out.append(str(n))
-    if not out:
+    if not out and required:
         raise ValueError("Give the site's network, like 192.168.50.0/24")
     return out[:4]
 
 
 def prefix_of(net):
     n = ipaddress.ip_network(net)
-    return ".".join(str(n.network_address).split(".")[:n.prefixlen // 8]) + "."
+    return ".".join(str(n.network_address).split(".")[:max(1, n.prefixlen // 8)]) + "."
 
 
 # ------------------------------------------------------------------ web side (alert-assistant)
@@ -104,23 +105,58 @@ def settings():
     return _read(SETTINGS)
 
 
+WHERES = {
+    "proxmox": "Proxmox host",
+    "hyperv": "Windows server, as a Hyper-V VM",
+    "windows": "Windows server, as Windows services",
+    "docker": "NAS or Linux server, with Docker",
+    "none": "No site box: just the PCs",
+}
+
+
+def slug(label):
+    """'Acme Dental' -> 'acme-dental' (the customer's short name on the hub)."""
+    s = re.sub(r"[^a-z0-9]+", "-", (label or "").strip().lower()).strip("-")
+    if s and not s[0].isalpha():
+        s = "c-" + s
+    return s[:30].rstrip("-")
+
+
+def label_of(cust):
+    """The name typed on Add a customer (hub 2.72.0), or "" for customers added before."""
+    return (settings().get("names") or {}).get(cust, "")
+
+
 def request(form, user, existing):
-    """Validate the Add a customer form and hand it to the root helper. Returns a message."""
+    """Validate the Add a customer form and hand it to the root helper. Returns a message.
+
+    hub 2.72.0: only the name is needed. The site's network(s) are found by the installer and sent back (hello), the
+    hub's public address is remembered, the site box gets its address from DHCP, and the admin account comes later."""
     import discovery
-    name = (form.get("name") or "").strip().lower()
+    label = re.sub(r"\s+", " ", (form.get("label") or form.get("name") or "").strip())[:60]
+    name = (form.get("short") or "").strip().lower() or slug(label)
+    if not label:
+        label = name
     if not NAME_RE.match(name) or name in ("admin", "hub", "all"):
-        raise ValueError("Name: lower-case letters, digits and -, starting with a letter (2-30 characters).")
+        raise ValueError("Name: start with a letter, then letters, digits and spaces (the short name is made from it).")
     if name in existing:
         raise ValueError(f"There's already a customer called {name}.")
-    nets = networks(form.get("networks", ""))
+    where = form.get("where") or "proxmox"
+    if where not in WHERES:
+        raise ValueError("Pick where the site box runs.")
+    nets = networks(form.get("networks", ""), required=False)
     mode = "lan" if form.get("mode") == "lan" else "vpn"
+    if where == "none":
+        mode = "vpn"             # each PC reaches the hub over its own VPN, from anywhere
     endpoint = (form.get("endpoint") or settings().get("endpoint") or "").strip()
     if mode == "vpn" and not ENDPOINT_RE.match(endpoint):
-        raise ValueError("Hub's public address: like monitoring.example.com:51820 or 203.0.113.5:51820 "
-                         "(the router forwards UDP 51820 to the hub).")
+        raise ValueError("Your hub's public address (under More options): like vpn.example.co.uk:51820 or 203.0.113.5:51820. "
+                         "Your router forwards UDP 51820 to the hub. The hub remembers it for next time.")
     site_ip = (form.get("site_ip") or "").strip()
     gw = (form.get("gateway") or "").strip()
     if site_ip:
+        if not nets:
+            raise ValueError("With a fixed site box address, also give the site network (both under More options).")
         try:
             si = ipaddress.ip_interface(site_ip if "/" in site_ip else site_ip + "/" + nets[0].split("/")[1])
         except ValueError:
@@ -139,19 +175,52 @@ def request(form, user, existing):
     account = (form.get("account") or "").strip()
     pw = form.get("password") or ""
     if account and (not ACCOUNT_RE.match(account) or not pw or len(pw) > 256 or "\n" in pw):
-        raise ValueError("Service account: DOMAIN\\name or name@domain, with its password (or leave both empty).")
+        raise ValueError("Admin account: DOMAIN\\name or name@domain, with its password (or leave both empty).")
     if os.path.exists(REQUEST):
         raise ValueError("Another customer is being added right now; try again in a minute.")
+    host_setup = ""
+    if where == "proxmox" and form.get("host", "1") == "1":
+        try:
+            import pve_updates
+            host_setup = pve_updates.setup_text()      # made here, as the hub's user: the key must stay readable to it
+        except Exception as e:
+            log.warning("no host script for %s: %s", name, e)
     s = settings()
     if endpoint:
         s["endpoint"] = endpoint
+    s.setdefault("names", {})[name] = label
     _write(SETTINGS, s)
-    req = {"name": name, "networks": nets, "mode": mode, "endpoint": endpoint, "site_ip": site_ip, "gateway": gw,
-           "account": account, "password": pw, "token": discovery.token(name), "user": user, "at": time.time(),
-           "hub_lan": _hub_lan()}
-    _write(status_path(name), {"state": "queued", "at": time.time(), "by": user})
+    req = {"name": name, "label": label, "where": where, "networks": nets, "mode": mode, "endpoint": endpoint,
+           "site_ip": site_ip, "gateway": gw, "account": account, "password": pw, "token": discovery.token(name),
+           "user": user, "at": time.time(), "hub_lan": _hub_lan(), "host_setup": host_setup}
+    _write(status_path(name), {"state": "queued", "at": time.time(), "by": user, "where": where, "label": label})
     _write(REQUEST, req)
-    return f"Adding {name}: this takes about 20 seconds. Reload this page for the site installer."
+    if where == "none":
+        return f"Adding {label}: in a few seconds the button for each PC's set-up file appears below."
+    return f"Adding {label}: this takes about 20 seconds, then the line to paste appears below."
+
+
+def renew_request(name, user):
+    """A new line for a customer whose line expired (hub 2.72.0): new VPN key and hub password, same everything else."""
+    st = status(name)
+    if not NAME_RE.match(name or "") or st.get("state") != "ready":
+        raise ValueError("Unknown customer, or it's still being added.")
+    if os.path.exists(REQUEST):
+        raise ValueError("Another customer is being added right now; try again in a minute.")
+    host_setup = ""
+    if st.get("where", "proxmox") == "proxmox":
+        try:
+            import pve_updates
+            host_setup = pve_updates.setup_text()
+        except Exception:
+            pass
+    import discovery
+    req = {"name": name, "renew": True, "label": st.get("label") or name, "where": st.get("where", "proxmox"),
+           "networks": st.get("networks") or [], "mode": st.get("mode") or "vpn", "endpoint": settings().get("endpoint", ""),
+           "site_ip": st.get("site_ip", ""), "gateway": st.get("gateway", ""), "token": discovery.token(name), "user": user,
+           "at": time.time(), "hub_lan": _hub_lan(), "host_setup": host_setup}
+    _write(REQUEST, req)
+    return f"Making a new line for {req['label']}: it appears here in about 20 seconds."
 
 
 LOCAL_RE = re.compile(r"^[A-Za-z0-9._$-]{1,64}$")
@@ -332,7 +401,8 @@ def all_status():
     except OSError:
         return out
     for n in names:
-        if n.endswith(".json") and n not in ("settings.json", "request.json"):
+        if n.endswith(".json") and n not in ("settings.json", "request.json", "phones.json", "pcvpn.json") \
+                and not n.endswith("-request.json") and isinstance(_read(os.path.join(DIR, n)), dict):
             out[n[:-5]] = status(n[:-5])
     return out
 
@@ -482,12 +552,17 @@ def root_main():
     name = req.get("name", "")
     if not NAME_RE.match(name):
         return 1
-    st = {"state": "working", "at": time.time(), "by": req.get("user")}
+    if req.get("renew"):
+        return root_renew(name, req)
+    st = {"state": "working", "at": time.time(), "by": req.get("user"), "where": req.get("where", "proxmox"),
+          "label": req.get("label", name)}
     _write(status_path(name), st, 0o644)
     _owner(status_path(name))
     passfile = os.path.join(ETC, f"{name}-winrm.pass")
     saved = _backup([WG_CONF, WEB_CONFIG, REMOTE, passfile])
     steps = []
+    if req.get("where") == "none":
+        return root_direct(name, req, st, saved)
     try:
         remote = _read(REMOTE)
         if name in remote:
@@ -547,7 +622,8 @@ def root_main():
         _owner(p)
         subprocess.run(["systemctl", "restart", "prometheus"], capture_output=True)
         st.update(state="ready", steps=steps, vpn_ip=vpn_ip, mode=req.get("mode"), networks=req["networks"],
-                  site_ip=req.get("site_ip", ""), done=time.time())
+                  site_ip=req.get("site_ip", ""), done=time.time(), where=req.get("where", "proxmox"), gateway=req.get("gateway", ""),
+                  label=req.get("label", name))
         log.info("onboarded %s: %s", name, "; ".join(steps))
     except Exception as e:
         log.exception("onboarding %s failed", name)
@@ -561,68 +637,192 @@ def root_main():
     return 0 if st["state"] == "ready" else 1
 
 
+def root_direct(name, req, st, saved):
+    """No site box (hub 2.74.0): no site login, VPN peer or installer. Only remote.json, and the hub's own Prometheus
+    learns to check this customer's PCs (pc_vpn.ensure_prom_job). Each PC's VPN comes later, one set-up file each."""
+    try:
+        remote = _read(REMOTE)
+        if name in remote:
+            raise RuntimeError(f"{name} is already in remote.json")
+        remote[name] = {"subnet_prefix": [], "exclude": [], "never_together": [], "agent_args": "-PrometheusIP 10.99.0.1"}
+        _write_remote(remote)
+        import pc_vpn
+        pc_vpn.ensure_prom_job()
+        st.update(state="ready", steps=["added to remote.json", "hub Prometheus checks PCs with their own VPN"],
+                  mode="vpn", networks=[], done=time.time(), where="none", label=req.get("label", name))
+    except Exception as e:
+        log.exception("adding %s failed", name)
+        _restore(saved)
+        st.update(state="failed", error=str(e)[:400])
+    _write(status_path(name), st, 0o644)
+    _owner(status_path(name))
+    return 0 if st["state"] == "ready" else 1
+
+
+def root_renew(name, req):
+    """New hub password and VPN key for an existing customer, and a new installer (the old line stops working)."""
+    st = _read(status_path(name))
+    saved = _backup([WG_CONF, WEB_CONFIG])
+    try:
+        pw = secrets.token_urlsafe(24)
+        with open(WEB_CONFIG) as f:
+            wc = f.read()
+        wc2, n = re.subn(rf"(?m)^(\s+){re.escape(name)}:.*$", lambda m: f"{m.group(1)}{name}: {_bcrypt(name, pw)}", wc)
+        if not n:
+            raise RuntimeError(f"{name} has no hub login to renew")
+        with open(WEB_CONFIG, "w") as f:
+            f.write(wc2)
+        vpn_ip = key = hub_pub = ""
+        if req.get("mode") == "vpn":
+            with open(WG_CONF) as f:
+                conf = f.read()
+            m = re.search(rf"(?ms)^\[Peer\]\n# customer: {re.escape(name)}\n(.*?)(?=^\[|\Z)", conf)
+            if not m:
+                raise RuntimeError(f"{name} has no VPN peer on the hub")
+            block = m.group(1)
+            old = re.search(r"(?m)^PublicKey = (\S+)$", block).group(1)
+            allowed = re.search(r"(?m)^AllowedIPs = (.*)$", block).group(1)
+            vpn_ip = allowed.split(",")[0].strip().split("/")[0]
+            key = _run(["wg", "genkey"])
+            pub = _run(["wg", "pubkey"], key + "\n")
+            with open(WG_PUB) as f:
+                hub_pub = f.read().strip()
+            with open(WG_CONF, "w") as f:
+                f.write(conf[:m.start(1)] + block.replace(old, pub) + conf[m.end(1):])
+            subprocess.run(["wg", "set", "wg0", "peer", old, "remove"], capture_output=True)
+            _run(["wg", "set", "wg0", "peer", pub, "allowed-ips", allowed.replace(" ", "")])
+        hub_addr = "10.99.0.1" if req.get("mode") == "vpn" else req.get("hub_lan", "")
+        p = installer_path(name)
+        with open(p, "w") as f:
+            f.write(site_script(name, req, hub_addr, pw, vpn_ip, key, hub_pub))
+        os.chmod(p, 0o600)
+        _owner(p)
+        subprocess.run(["systemctl", "restart", "prometheus"], capture_output=True)
+        st.update(renewed=time.time(), state="ready")
+    except Exception as e:
+        log.exception("new line for %s failed", name)
+        _restore(saved)
+        subprocess.run(["bash", "-c", "wg syncconf wg0 <(wg-quick strip wg0)"], capture_output=True)
+        st.update(renew_error=str(e)[:300])
+    _write(status_path(name), st, 0o644)
+    _owner(status_path(name))
+    return 0
+
+
 def _sh(v):
     """Single-quote for sh. Values are validated already; this is belt and braces."""
     return "'" + str(v).replace("'", "'\"'\"'") + "'"
 
 
 def site_script(name, req, hub_addr, pw, vpn_ip, key, hub_pub):
-    vals = {"CUST": name, "MODE": req.get("mode", "vpn"), "HUB": hub_addr, "PASS": pw, "TOKEN": req["token"],
-            "VPN_IP": vpn_ip, "WG_KEY": key, "HUB_PUB": hub_pub, "ENDPOINT": req.get("endpoint", ""),
+    import base64
+    vals = {"CUST": name, "LABEL": req.get("label") or name, "MODE": req.get("mode", "vpn"), "HUB": hub_addr, "PASS": pw,
+            "TOKEN": req["token"], "VPN_IP": vpn_ip, "WG_KEY": key, "HUB_PUB": hub_pub, "ENDPOINT": req.get("endpoint", ""),
             "NETS": " ".join(req["networks"]), "SITE_IP": req.get("site_ip", ""), "GATEWAY": req.get("gateway", ""),
-            "MADE": time.strftime("%d %b %Y %H:%M")}
+            "HOSTSET": base64.b64encode((req.get("host_setup") or "").encode()).decode() if req.get("host_setup") else "",
+            "MADE": time.strftime("%d %b %Y %H:%M"), "EXPIRES": str(int(time.time()) + INSTALLER_HOURS * 3600)}
     head = "\n".join(f"{k}={_sh(v)}" for k, v in vals.items())
     return SITE_TEMPLATE.replace("__VALUES__", head)
 
 
 SITE_TEMPLATE = r"""#!/bin/bash
-# Monitoring site installer, made by the hub. It holds this site's VPN key and hub password: delete it after use.
+# TITT site installer, made by the hub (hub 2.72.0). It holds this site's VPN key and hub password.
+# The hub gives it as one line to paste (nothing is left on disk), or as a file to download: delete that afterwards.
 #
-#   On the customer's PROXMOX host:   bash site-install.sh        (makes a small Debian container and installs in it)
-#   On a Debian/Ubuntu machine or VM: bash site-install.sh        (installs here)
+#   On the customer's PROXMOX host (as root): makes a small Debian container for the site box, and sets up the host:
+#     Proxmox monitoring (a read-only API token + node exporter) and, if ticked, the hub's host script.
+#   On any Debian/Ubuntu machine or VM (as root): makes this machine the site box.
+#   In the Hyper-V VM the hub's PowerShell line makes: runs inside it by itself (cloud-init).
+# Safe to run again: it carries on from where it stopped and reuses the container it made before.
 set -euo pipefail
 __VALUES__
 [ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
-say() { printf '>> %s\n' "$*"; }
-die() { printf '!! %s\n' "$*"; exit 1; }
+say() { printf ' \342\234\223 %s\n' "$*"; }
+note() { printf '   %s\n' "$*"; }
+warn() { printf ' !! %s\n' "$*"; }
+die() { printf ' !! %s\n' "$*"; exit 1; }
+[ "$(date +%s)" -le "$EXPIRES" ] || die "This set-up line has expired (they work for 24 hours). Make a new one on the hub: Settings > Customers, next to $CUST: New line."
 
-# ---------------------------------------------------------------- on a Proxmox host: make the container first
+# ---------------------------------------------------------------- on a Proxmox host: set up the host, make the container
 if command -v pct >/dev/null 2>&1 && [ "${1:-}" != "--inside" ]; then
-  say "Proxmox host: making a Debian container for $CUST's monitoring"
-  ID=$(pvesh get /cluster/nextid)
-  pveam update >/dev/null || true
-  T=$(pveam available --section system | awk '{print $2}' | grep -E '^debian-1[2-9]-standard' | sort -V | tail -1)
-  [ -n "$T" ] || die "No Debian template offered by pveam"
-  TS=$(pvesm status --content vztmpl | awk 'NR>1 && $3=="active" {print $1; exit}')
-  RS=$(pvesm status --content rootdir | awk 'NR>1 && $3=="active" {print $1; exit}')
-  [ -n "$TS" ] && [ -n "$RS" ] || die "Couldn't find storage for templates/containers (pvesm status)"
-  pveam list "$TS" | grep -q "$T" || pveam download "$TS" "$T" >/dev/null
-  BR=$(ip -o link show | awk -F': ' '{print $2}' | grep -E '^vmbr[0-9]+$' | head -1)
-  if [ -n "$SITE_IP" ]; then NET="name=eth0,bridge=$BR,ip=$SITE_IP,gw=$GATEWAY"; else NET="name=eth0,bridge=$BR,ip=dhcp"; fi
-  pct create "$ID" "$TS:vztmpl/$T" --hostname "monitoring-$CUST" --cores 2 --memory 1536 --swap 512 \
-    --rootfs "$RS:16" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --start 1 \
-    --description "Monitoring for $CUST (Prometheus + VPN to the hub). Made by the hub's site installer." >/dev/null
-  say "Container $ID made; waiting for its network"
+  echo "TITT site set-up for $LABEL, on Proxmox host $(hostname -s)"
+  BR=$(ip -o link show | awk -F': ' '{print $2}' | grep -E '^vmbr[0-9]+$' | head -1 || true)
+  [ -n "$BR" ] || die "No vmbr bridge on this host (Proxmox > System > Network)"
+  PADDR=$(ip -4 -o addr show dev "$BR" | awk '{print $4}' | cut -d/ -f1 | head -1 || true)
+  PNAME=$(hostname -s)
+  say "Proxmox host found: $PNAME ($PADDR, $(pveversion 2>/dev/null | cut -d/ -f2 || echo Proxmox))"
+  ENVF=$(mktemp); chmod 600 "$ENVF"
+  # Proxmox monitoring: a read-only API token for the site box, and node exporter for the host's own health
+  if pveum user add monitoring@pve --comment "TITT read-only" >/dev/null 2>&1 || pveum user list 2>/dev/null | grep -q 'monitoring@pve'; then
+    pveum acl modify / --users monitoring@pve --roles PVEAuditor
+    pveum user token remove monitoring@pve titt >/dev/null 2>&1 || true
+    PTOK=$(pveum user token add monitoring@pve titt --privsep 0 --output-format json 2>/dev/null | tr ',{}' '\n\n\n' | sed -n 's/^ *"value" *: *"\([^"]*\)".*/\1/p' || true)
+    if [ -n "$PTOK" ]; then
+      printf 'PVE_ADDR=%s\nPVE_NAME=%s\nPVE_TOKEN_ID=monitoring@pve!titt\nPVE_TOKEN_VALUE=%s\n' "$PADDR" "$PNAME" "$PTOK" > "$ENVF"
+      say "Read-only Proxmox API token made (monitoring@pve!titt)"
+    else warn "Couldn't make the Proxmox API token; the host's containers won't show until it's set up"; fi
+  fi
+  export DEBIAN_FRONTEND=noninteractive
+  if apt-get install -y -qq prometheus-node-exporter smartmontools lm-sensors >/dev/null 2>&1; then say "Node exporter on the host (temperatures, disks, swap)"
+  else warn "Couldn't install node exporter on the host (apt-get install prometheus-node-exporter)"; fi
+  if [ -n "$HOSTSET" ]; then
+    if printf '%s' "$HOSTSET" | base64 -d | bash >/dev/null 2>&1; then say "Hub's host script installed (container updates and repairs)"
+    else warn "Couldn't install the hub's host script"; fi
+  fi
+  ID=$(pct list 2>/dev/null | awk -v n="monitoring-$CUST" '$NF==n {print $1; exit}' || true)
+  if [ -n "$ID" ]; then
+    say "Site box already here: container $ID, carrying on"
+    pct status "$ID" | grep -q running || pct start "$ID"
+  else
+    ID=$(pvesh get /cluster/nextid)
+    pveam update >/dev/null || true
+    T=$(pveam available --section system | awk '{print $2}' | grep -E '^debian-1[2-9]-standard' | sort -V | tail -1 || true)
+    [ -n "$T" ] || die "No Debian template offered by pveam"
+    TS=$(pvesm status --content vztmpl | awk 'NR>1 && $3=="active" {print $1; exit}' || true)
+    RS=$(pvesm status --content rootdir | awk 'NR>1 && $3=="active" {print $1; exit}' || true)
+    [ -n "$TS" ] && [ -n "$RS" ] || die "Couldn't find storage for templates/containers (pvesm status)"
+    pveam list "$TS" | grep -q "$T" || pveam download "$TS" "$T" >/dev/null
+    if [ -n "$SITE_IP" ]; then NET="name=eth0,bridge=$BR,ip=$SITE_IP,gw=$GATEWAY"; else NET="name=eth0,bridge=$BR,ip=dhcp"; fi
+    pct create "$ID" "$TS:vztmpl/$T" --hostname "monitoring-$CUST" --cores 2 --memory 1536 --swap 512 \
+      --rootfs "$RS:16" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --start 1 \
+      --description "TITT site box for $LABEL (Prometheus + VPN to the hub). Made by the hub's site installer." >/dev/null
+    say "Site box made: container $ID \"monitoring-$CUST\""
+  fi
   for i in $(seq 1 30); do pct exec "$ID" -- sh -c 'getent hosts deb.debian.org' >/dev/null 2>&1 && break; sleep 2; done
   pct push "$ID" "$0" /root/site-install.sh --perms 700
+  pct push "$ID" "$ENVF" /root/titt-pve.env --perms 600
+  rm -f "$ENVF"
   pct exec "$ID" -- bash /root/site-install.sh --inside
-  pct exec "$ID" -- rm -f /root/site-install.sh
-  say "All done in container $ID. Delete this file now: rm -f $0"
+  pct exec "$ID" -- rm -f /root/site-install.sh /root/titt-pve.env
   exit 0
 fi
 
-# ---------------------------------------------------------------- inside: Debian/Ubuntu
+# ---------------------------------------------------------------- inside the site box: Debian/Ubuntu
 . /etc/os-release
 case "${ID:-}${ID_LIKE:-}" in *debian*|*ubuntu*) ;; *) die "This needs Debian or Ubuntu";; esac
+[ "${1:-}" = "--inside" ] || echo "TITT site set-up for $LABEL, on $(hostname)"
+PVE_ADDR=""; PVE_NAME=""; PVE_TOKEN_ID=""; PVE_TOKEN_VALUE=""
+[ -f /root/titt-pve.env ] && . /root/titt-pve.env
 export DEBIAN_FRONTEND=noninteractive
-say "Installing Prometheus and node exporter"
 apt-get update -qq
-PKGS="prometheus prometheus-node-exporter curl ca-certificates"
-[ "$MODE" = vpn ] && PKGS="$PKGS wireguard-tools nftables iproute2"
+PKGS="prometheus prometheus-node-exporter curl ca-certificates python3 python3-yaml python3-venv iproute2"
+[ "$MODE" = vpn ] && PKGS="$PKGS wireguard-tools nftables"
 apt-get install -y -qq $PKGS >/dev/null
+say "Prometheus and node exporter installed"
+MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1 || true)
+GW=$(ip route | awk '/^default/{print $3; exit}' || true)
+FOUND=$(ip -o -4 route show proto kernel scope link | awk '$3!="wg0" {print $1}' | grep -v '^10\.99\.0\.' | sort -u | tr '\n' ' ' || true)
+say "Site network found: ${FOUND:-none} (router ${GW:-none}, this box ${MYIP:-?})"
+
+js_list() { printf '['; s=""; for x in $1; do printf '%s"%s"' "$s" "$x"; s=","; done; printf ']'; }
+# Tell the hub how far this got: the hub's Add a customer page shows it, and it fills in the site's network itself.
+hello() {   # $1 = stage, $2 = extra JSON fields (optional)
+  curl -s -m 15 -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    --data "{\"stage\":\"$1\",\"networks\":$(js_list "$FOUND"),\"site_ip\":\"$MYIP\",\"router\":\"$GW\",\"box\":\"$(hostname)\"${2:+,$2}}" \
+    "http://$HUB:8080/site/v1/$CUST/hello" || true
+}
 
 if [ "$MODE" = vpn ]; then
-  say "Setting up the VPN to the hub ($VPN_IP)"
   umask 077
   cat > /etc/wireguard/wg0.conf <<WG
 [Interface]
@@ -647,9 +847,11 @@ table ip hubnat {
 }
 NFT
   umask 022
-  systemctl enable --now wg-quick@wg0 >/dev/null 2>&1 || { journalctl -u wg-quick@wg0 -n 20 --no-pager; die "VPN didn't start"; }
+  systemctl enable wg-quick@wg0 >/dev/null 2>&1 || true
+  systemctl restart wg-quick@wg0 >/dev/null 2>&1 || { journalctl -u wg-quick@wg0 -n 20 --no-pager; die "The VPN didn't start"; }
   ok=0; for i in $(seq 1 15); do ping -c1 -W2 10.99.0.1 >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
-  [ $ok = 1 ] && say "VPN up: the hub answers" || say "The hub doesn't answer over the VPN yet. Check that the hub's router forwards UDP ${ENDPOINT##*:} to the hub."
+  [ $ok = 1 ] || die "The hub doesn't answer over the VPN ($VPN_IP). On YOUR router, forward UDP ${ENDPOINT##*:} to the hub, then paste the same line again."
+  say "VPN to the hub is up ($VPN_IP), the hub answers"
   # hub 2.58.0: job channel relay, so this site's PCs can fetch their jobs from the hub (https://<this box>:8444)
   PROXYD=$(ls /usr/lib/systemd/systemd-socket-proxyd /lib/systemd/systemd-socket-proxyd 2>/dev/null | head -1 || true)
   if [ -n "$PROXYD" ]; then
@@ -660,11 +862,11 @@ NFT
     systemctl daemon-reload; systemctl enable --now titt-agent-relay.socket >/dev/null 2>&1 && say "Job channel relay on port 8444"
   fi
 fi
+hello vpn
 
-say "Configuring Prometheus"
 P=/etc/prometheus
 mkdir -p $P/targets $P/targets-linux
-[ -f $P/prometheus.yml ] && cp $P/prometheus.yml "$P/prometheus.yml.before-site-install"
+[ -f $P/prometheus.yml ] && [ ! -f "$P/prometheus.yml.before-site-install" ] && cp $P/prometheus.yml "$P/prometheus.yml.before-site-install"
 umask 077; printf '%s\n' "$PASS" > $P/hub_password; printf '%s\n' "$TOKEN" > $P/hub_list_token; umask 022
 chown prometheus:prometheus $P/hub_password $P/hub_list_token; chmod 600 $P/hub_password $P/hub_list_token
 cat > $P/targets-linux/monitoring-box.yml <<T
@@ -682,6 +884,7 @@ relabel='    relabel_configs:
         regex: "(.+)"
         target_label: instance
         replacement: "$1"'
+if ! grep -q "Written by the hub's site installer for $CUST" $P/prometheus.yml 2>/dev/null; then
 cat > $P/prometheus.yml <<Y
 # Written by the hub's site installer for $CUST ($MADE). Machines added on the hub arrive through http_sd;
 # machines can also be listed by hand in $P/targets/*.yml (Windows) and $P/targets-linux/*.yml (Linux).
@@ -722,30 +925,51 @@ $relabel
           credentials_file: $P/hub_list_token
 $relabel
 Y
+fi
 chown -R prometheus:prometheus $P/targets $P/targets-linux
 # Keep the local database small: the hub holds the history (a full disk stopped BWL's data once)
 if [ -f /etc/default/prometheus ]; then
   grep -q 'retention.size' /etc/default/prometheus || sed -i 's|^ARGS="|ARGS="--storage.tsdb.retention.time=15d --storage.tsdb.retention.size=3GB |' /etc/default/prometheus
 fi
-promtool check config $P/prometheus.yml >/dev/null || die "promtool rejected the config (old one kept in $P/prometheus.yml.before-site-install)"
+promtool check config $P/prometheus.yml >/dev/null || die "promtool rejected the config (the old one is kept in $P/prometheus.yml.before-site-install)"
 systemctl enable prometheus prometheus-node-exporter >/dev/null 2>&1
 systemctl restart prometheus prometheus-node-exporter
-say "Waiting for the hub to receive data"
-sleep 25
-code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -u "$CUST:$PASS" "http://$HUB:9090/api/v1/status/buildinfo" || true)
-case "$code" in
-  200) say "Hub login works. $CUST shows on the hub within a couple of minutes." ;;
-  401) say "The hub refused the login (was the customer removed and added again?)" ;;
-  *)   say "Can't reach the hub at http://$HUB:9090 (got '$code'). Data is kept and sent once it can." ;;
+ok=0; for i in $(seq 1 12); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -u "$CUST:$PASS" "http://$HUB:9090/api/v1/status/buildinfo" || true)
+  [ "$code" = 200 ] && { ok=1; break; }; [ "$code" = 401 ] && break; sleep 5
+done
+case "$ok$code" in
+  1*)  say "Prometheus sending to the hub" ;;
+  *401) warn "The hub refused this site's login (was the customer removed and added again? Make a new line on the hub)" ;;
+  *)   warn "Can't reach the hub at http://$HUB:9090 (got '$code'). Data is kept and sent once it can." ;;
 esac
-MYIP=$(hostname -I | awk '{print $1}')
-cat <<NEXT
+hello prometheus
 
->> Next, on the hub: Customer > $CUST > Agents > "Agent share and Group Policy".
-   That puts the agent on every Windows PC (at their next restart), using this box's address: $MYIP
-   $( [ -z "$SITE_IP" ] && echo "This box got its address from DHCP: reserve $MYIP for it in the router so it never changes." )
->> Delete this installer file now (it holds the site's VPN key and hub password).
-NEXT
+# The rest comes from the hub's site kit (over the VPN), so it's always the hub's own version
+KIT=$(mktemp -d)
+if curl -fsS -m 120 -H "Authorization: Bearer $TOKEN" "http://$HUB:8080/site/v1/$CUST/kit.tar.gz" | tar xzf - -C "$KIT" 2>/dev/null; then
+  if [ -n "$PVE_TOKEN_VALUE" ]; then
+    if PVE_ADDR="$PVE_ADDR" PVE_NAME="$PVE_NAME" PVE_TOKEN_ID="$PVE_TOKEN_ID" PVE_TOKEN_VALUE="$PVE_TOKEN_VALUE" \
+         sh "$KIT/proxmox/install-pve-exporter.sh" > /var/log/titt-pve-setup.log 2>&1; then
+      say "Proxmox monitoring: $(grep -o '[0-9]* containers/VMs found' /var/log/titt-pve-setup.log | head -1 || echo 'host and guests') on $PVE_NAME"
+    else warn "Proxmox monitoring didn't finish: $(grep '!!' /var/log/titt-pve-setup.log | head -1)"; fi
+    hello proxmox "\"pve\":{\"addr\":\"$PVE_ADDR\",\"name\":\"$PVE_NAME\",\"host_script\":$([ -n "$HOSTSET" ] && echo true || echo false)}"
+  fi
+  if [ -n "$GW" ]; then
+    if SITE_NAME="$CUST" ROUTER_IP="$GW" ROUTER_NAME="$CUST-router" sh "$KIT/site/setup-internet.sh" > /var/log/titt-internet-setup.log 2>&1
+    then say "Internet and router checks on (router $GW)"; else warn "Internet checks didn't finish (see /var/log/titt-internet-setup.log)"; fi
+  fi
+else warn "Couldn't fetch the site kit from the hub: Proxmox monitoring and internet checks are left for later"; fi
+rm -rf "$KIT"
+if curl -fsS -m 60 -H "Authorization: Bearer $TOKEN" "http://$HUB:8080/site/v1/$CUST/install.sh" | sh > /var/log/titt-helper-setup.log 2>&1
+then say "Site helper installed (keeps this box set up the way the hub wants)"
+else warn "The site helper didn't install (see /var/log/titt-helper-setup.log). The hub's Fix site setup button retries."; fi
+hello "done"
+
+echo
+printf '\033[1m All done. Go back to the hub: %s is on Settings > Customers, with what is left.\033[0m\n' "$LABEL"
+[ -z "$SITE_IP" ] && note "This box got its address ($MYIP) from DHCP. The hub follows it if it changes."
+exit 0
 """
 
 
@@ -933,45 +1157,168 @@ def root_remote():
 
 
 # ------------------------------------------------------------------ pages
+def _where_radio(csrf_unused=None):
+    rows = []
+    notes = {
+        "proxmox": ("Paste into the Proxmox host's Shell. Makes a small container, and looks after the host and its "
+                    "containers too.", "Most complete"),
+        "hyperv": ("Paste into an admin PowerShell on their Hyper-V server. Makes a small VM and sets everything up "
+                   "inside it. Nothing to log into.", "Everything except container updates"),
+        "windows": ("Paste into an admin PowerShell on any Windows Server 2019 or later. No VM: it installs as Windows "
+                    "services.", "Monitoring pauses while that server restarts"),
+        "docker": ("Paste as root into a NAS (Synology, QNAP, UGREEN) or Linux server that runs Docker. Starts the "
+                   "site box as containers.", "Everything except WinRM: fixes go through the agents"),
+        "none": ("Nothing to paste. Each PC runs one set-up file and talks to the hub over its own VPN. Up to about 10 PCs.",
+                 "No router, switch or UPS checks"),
+    }
+    for key, title in WHERES.items():
+        body, tag = notes[key]
+        soon = key in COMING
+        rows.append(f"<label class=wh{' data-off=1' if soon else ''}><input type=radio name=where value={key}"
+                    f"{' checked' if key == 'proxmox' else ''}{' disabled' if soon else ''}>"
+                    f"<span><b>{title}</b><span class=muted>{body}</span>"
+                    f"<span class=wt>{'Comes in the next hub update' if soon else tag}</span></span></label>")
+    return "<div class=whg>" + "".join(rows) + "</div>"
+
+
+COMING = set()        # options shown but not built yet (none since hub 2.74.0)
+
+WHERE_CSS = """<style>
+.whg{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:6px 0 12px}
+.wh{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;background:var(--card)}
+.wh:has(input:checked){border:2px solid var(--accent);padding:11px 13px}
+.wh[data-off]{opacity:.6;cursor:default}
+.wh>span{display:flex;flex-direction:column;gap:3px}.wh .muted{font-size:13px;line-height:1.45}
+.wh .wt{font-size:12px;font-weight:600;color:var(--ok-text)}.wh[data-off] .wt{color:var(--muted)}
+.wh input{margin-top:3px}
+.pastebox{width:100%;font-family:ui-monospace,Consolas,monospace;font-size:11px;height:64px;word-break:break-all;resize:vertical}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chips span{border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:13px}
+.chips span.done{border-color:var(--ok);color:var(--ok-text)}
+</style>"""
+
+
+def _pending_rows(csrf, existing):
+    """Customers being added: the line to paste, how far the site has got, and what's left."""
+    import site_install as SI
+    from common import esc
+    hid = f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=back value=customers>"
+    out, waiting = [], False
+    for name, st in sorted(all_status().items(), key=lambda kv: -kv[1].get("at", 0)):
+        state = st.get("state", "")
+        label = st.get("label") or name
+        where = st.get("where", "proxmox")
+        stages, p = SI.stage_rows(name, where)
+        finished = bool((p.get("stages") or {}).get("done"))
+        if state == "ready" and finished and time.time() - (p.get("stages") or {}).get("done", 0) > 86400:
+            continue            # done more than a day ago: it's an ordinary customer now
+        if state == "ready" and not st.get("installer") and not p.get("stages") and time.time() - st.get("done", 0) > 2 * 86400:
+            continue            # an old customer from before 2.71, or a line that was never used
+        parts = [f"<div class=card id='add-{esc(name)}'><h2>{esc(label)} "]
+        if state in ("queued", "working"):
+            waiting = True
+            parts.append("<span class='badge warn'>getting ready</span></h2><p>Making the hub's side (VPN, login). "
+                         "This page carries on by itself in a few seconds.</p></div>")
+            out.append("".join(parts))
+            continue
+        if state == "failed":
+            parts.append(f"<span class='badge bad'>failed</span></h2><p class=bad-text>{esc(st.get('error', ''))}</p>"
+                         "<p class=muted>Nothing was changed on the hub. Fix what it says and add the customer again.</p></div>")
+            out.append("".join(parts))
+            continue
+        if finished:
+            parts.append("<span class='badge ok'>site is in</span></h2>")
+        else:
+            waiting = True
+            wait = "waiting for the first PC" if where == "none" else "waiting for the paste"
+            parts.append(f"<span class='badge warn'>{wait if not p.get('stages') else 'setting up'}</span></h2>")
+        parts.append(f"<p class=muted>{esc(WHERES.get(where, where))}"
+                     + (f" · VPN {esc(st.get('vpn_ip'))}" if st.get("vpn_ip") else
+                        " · each PC on its own VPN" if where == "none" else " · same network as the hub")
+                     + (f" · site network {esc(', '.join(st.get('networks') or p.get('networks') or []))}"
+                        if (st.get("networks") or p.get("networks")) else "") + "</p>")
+        if not finished and st.get("installer"):
+            if where in ("hyperv", "windows"):
+                line, how, dl = (SI.powershell_line(name),
+                                 f"On their {'Hyper-V server' if where == 'hyperv' else 'Windows server (2019 or later)'}, "
+                                 "right-click Start &gt; <b>Terminal (Admin)</b> (or <b>Windows PowerShell (Admin)</b>), "
+                                 "paste this and press Enter.", f"/onboard/{esc(name)}.ps1")
+            elif where == "docker":
+                line, how, dl = (SI.paste_line(name),
+                                 "On their NAS or Linux server, open a root shell (Synology or UGREEN: turn on SSH, log in "
+                                 "with ssh, then <b>sudo -i</b>). Paste this and press Enter. <span class=muted>Synology needs "
+                                 "Container Manager (DSM 7.2 or later).</span>", f"/onboard/{esc(name)}.sh")
+            else:
+                line, how, dl = (SI.paste_line(name),
+                                 "In the customer's Proxmox, click their host, then <b>Shell</b>. Paste this and press Enter."
+                                 " <span class=muted>No Proxmox? Paste it as root into any Debian or Ubuntu machine or VM at "
+                                 "the site.</span>", f"/onboard/{esc(name)}.sh")
+            if line:
+                bid = f"paste-{esc(name)}"
+                parts.append(f"<p>{how}</p><textarea id='{bid}' class=pastebox readonly onclick='this.select()'>{esc(line)}"
+                             f"</textarea><p><button type=button onclick=\"navigator.clipboard.writeText(document.getElementById("
+                             f"'{bid}').value);this.textContent='Copied'\">Copy</button> "
+                             f"<a class='btn sec' href='{dl}'>Download instead</a> "
+                             f"<span class=muted>Works for {INSTALLER_HOURS} hours. Pasted, it leaves nothing on disk; "
+                             f"delete a downloaded file afterwards.</span></p>")
+        chips = "".join(f"<span class={'done' if ok else ''}>{'&#10003;' if ok else '&#9675;'} {esc(lbl)}</span>"
+                        for lbl, ok, _ in stages)
+        parts.append(f"<div class=chips>{chips}</div>")
+        host = p.get("host") or {}
+        if host and not host.get("ok"):
+            parts.append(f"<p class=muted>Proxmox host script: {esc(host.get('msg', ''))}</p>")
+        if where == "none":
+            import pc_vpn
+            card = pc_vpn.card(name, csrf, esc, back="customers")
+            parts.append(card[card.index("<p>"):card.rindex("</div>")])     # the card's inside, in this card
+        elif finished:
+            from urllib.parse import quote
+            parts.append(f"<p><a class=btn href='/customer?c={quote(name)}&tab=agents'>Next: put the agent on the PCs</a></p>")
+        elif not st.get("installer"):
+            parts.append("<p class=muted>The line has expired (they work for "
+                         f"{INSTALLER_HOURS} hours).</p><form method=post action=/actions/onboard>{hid}"
+                         f"<input type=hidden name=op value=renew><input type=hidden name=name value='{esc(name)}'>"
+                         "<button>Make a new line</button></form>")
+        if st.get("installer"):
+            parts.append(f"<form method=post action=/actions/onboard style='margin-top:6px'>{hid}<input type=hidden name=op "
+                         f"value=delete><input type=hidden name=name value='{esc(name)}'><button class=sec>Delete the line now"
+                         "</button></form>")
+        parts.append("</div>")
+        out.append("".join(parts))
+    if waiting:
+        out.append("<script>setTimeout(function(){var a=document.activeElement;if(!a||!/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)"
+                   "||a.readOnly)location.reload()},8000)</script>")
+    return "".join(out)
+
+
 def page(csrf, existing):
     from common import esc
     s = settings()
     hid = f"<input type=hidden name=csrf value='{csrf}'><input type=hidden name=back value=customers>"
-    rows = []
-    for name, st in sorted(all_status().items()):
-        state = st.get("state", "")
-        badge = {"ready": "ok", "failed": "err", "working": "warn", "queued": "warn"}.get(state, "")
-        live = name in existing
-        extra = ""
-        if state == "ready" and st.get("installer"):
-            extra = (f"<a class=btn href='/onboard/{esc(name)}.sh'>Download site installer</a> "
-                     f"<form method=post action=/actions/onboard style='display:inline'>{hid}<input type=hidden name=op value=delete>"
-                     f"<input type=hidden name=name value='{esc(name)}'><button class=sec>Delete it</button></form>")
-        elif state == "failed":
-            extra = f"<span class=muted>{esc(st.get('error', ''))}</span>"
-        rep = " <span class='badge ok'>reporting</span>" if live and state == "ready" else ""
-        rows.append(f"<tr><td><b>{esc(name)}</b></td><td><span class='badge {badge}'>{esc(state)}</span>{rep}</td>"
-                    f"<td class=muted>{esc(', '.join(st.get('networks', [])))} {esc(st.get('vpn_ip', ''))}</td><td>{extra}</td></tr>")
-    table = (f"<table><tr><th>customer</th><th>state</th><th>network / VPN</th><th></th></tr>{''.join(rows)}</table>"
-             if rows else "")
-    return f"""<div class=card><h2>Add a customer</h2>
-<p class=muted>Makes the hub side (VPN peer, login, remote.json) and a one-file installer for the site. Run the installer on the
-customer's Proxmox host (it makes a small Debian container) or in any Debian/Ubuntu machine or Hyper-V VM. Then use
-Customer &gt; Agents &gt; Agent share and Group Policy, and the PCs report in. About 15 minutes in all.</p>
-<form class=f method=post action=/actions/onboard>{hid}<input type=hidden name=op value=add>
-<label class=fl>Customer name<input name=name placeholder="acme" pattern="[a-z][a-z0-9-]{{1,29}}" required></label>
-<label class=fl>Site network(s)<input name=networks placeholder="192.168.50.0/24" required></label>
+    ep = s.get("endpoint", "")
+    return WHERE_CSS + _pending_rows(csrf, existing) + f"""<div class=card id=add-customer><h2>Add a customer</h2>
+<p class=muted>Type a name and pick where the site's monitoring box runs. You get one line to paste at the customer;
+everything else is found or remembered.</p>
+<form method=post action=/actions/onboard>{hid}<input type=hidden name=op value=add>
+<label class=blk>Customer name<br><input name=label placeholder="Acme Dental" required maxlength=60 style="max-width:420px;width:100%"></label>
+<p style="margin:12px 0 0"><b>Where will the site box run?</b></p>
+{_where_radio()}
+<details{'' if ep else ' open'}><summary>More options{'' if ep else ': your hub&#39;s public address is needed once'}</summary>
+<div class=f style="margin-top:8px">
+<label class=fl>Your hub's public address (VPN)<input name=endpoint value="{esc(ep)}" placeholder="vpn.example.co.uk:51820"></label>
 <label class=fl>Connection<select name=mode><option value=vpn>Over the internet (WireGuard)</option><option value=lan>Same network as the hub</option></select></label>
-<label class=fl>Hub's public address (VPN)<input name=endpoint value="{esc(s.get('endpoint', ''))}" placeholder="monitoring.example.com:51820"></label>
-<label class=fl>Site box address (optional)<input name=site_ip placeholder="192.168.50.21 (empty = DHCP)"></label>
+<label class=fl>Short name (optional)<input name=short placeholder="made from the name" pattern="[a-z][a-z0-9-]{{1,29}}"></label>
+<label class=fl>Site network(s) (optional)<input name=networks placeholder="found by the installer"></label>
+<label class=fl>Fixed site box address (optional)<input name=site_ip placeholder="empty = from the router (DHCP)"></label>
 <label class=fl>Gateway (with a fixed address)<input name=gateway placeholder="192.168.50.1"></label>
-<label class=fl>Service account (optional)<input name=account placeholder="ACME\\svc-monitoring" autocomplete=off></label>
+<label class=fl>Admin account (optional)<input name=account placeholder="ACME\\\\svc-monitoring" autocomplete=off></label>
 <label class=fl>Its password<input name=password type=password autocomplete=new-password></label>
-<button>Add customer</button></form>
-<p class=muted style='font-size:12px'>The service account is what the hub uses for WinRM (fixes, patch nights, agent deployment); a member of
-Domain Admins, or of local Administrators on every machine. Its password is kept in /etc/alert-assistant (root and the hub only).
-The installer holds the site's VPN key and hub password: it's deleted after {INSTALLER_HOURS} hours.</p>
-{table}</div>""" + account_card(hid, existing)
+</div>
+<label class=chk><input type=checkbox name=host value=1 checked> Proxmox: let the hub look after the host too (container
+updates and repairs through one small script it may run). Untick to leave the host alone.</label>
+<p class=muted style="font-size:12px">The address is remembered for every customer. Your router forwards UDP 51820 to the hub.
+The admin account is only needed for WinRM fixes; the job channel works without it, and you can add it later below.</p>
+</details>
+<p><button>Add customer</button></p></form></div>""" + account_card(hid, existing)
 
 
 def account_card(hid, existing):
@@ -1010,12 +1357,20 @@ def account_card(hid, existing):
                           f"<input type=hidden name=c value='{esc(c)}'><input type=hidden name=machine value='{esc(m)}'>"
                           f"<span class=badge>{esc(c)}/{esc(m)} ({esc(u)})</span> <button class=sec style='font-size:12px;padding:2px 8px'>Remove</button></form> "
                           for c, m, u in per) + "</div>")
-    names = sorted(set().union(*known.values())) if known else []
-    dl = "<datalist id=acct-machines>" + "".join(f"<option value='{esc(n)}'>" for n in names) + "</datalist>"
+    # One machine list per customer, so the Machine box only suggests the chosen customer's PCs.
+    order = [c for c, _ in missing + have]
+    dl = "".join(f"<datalist id=acct-machines-{i}>" + "".join(f"<option value='{esc(n)}'>" for n in sorted(known.get(c, set())))
+                 + "</datalist>" for i, c in enumerate(order))
+    dl += ("<script>(function(){var s=document.getElementById('acct-cust'),m=document.getElementById('acct-machine');"
+           "if(!s||!m)return;function f(){m.setAttribute('list','acct-machines-'+s.selectedIndex);"
+           "var v=m.value.trim().toUpperCase(),h=function(i){var l=document.getElementById('acct-machines-'+i);"
+           "return !!l&&[].some.call(l.options,function(o){return o.value===v})};"
+           "if(v&&!h(s.selectedIndex))for(var i=0;i<s.options.length;i++)if(h(i)){m.value='';break;}}"
+           "s.addEventListener('change',f);f();})();</script>")
     return f"""<div class=card id=admin-account><h2>Admin account for fixes</h2>{now}
 <form class=f method=post action=/actions/onboard>{hid}<input type=hidden name=op value=account>
-<label class=fl>Customer<select name=c>{opts}</select></label>
-<label class=fl>Machine (optional)<input name=machine list=acct-machines placeholder="empty = every machine" autocapitalize=characters></label>{dl}
+<label class=fl>Customer<select name=c id=acct-cust>{opts}</select></label>
+<label class=fl>Machine (optional)<input name=machine id=acct-machine list=acct-machines-0 placeholder="empty = every machine" autocapitalize=characters></label>{dl}
 <label class=fl>Account<input name=account placeholder="ACME\\svc-monitoring, or a local admin's name" autocomplete=off required></label>
 <label class=fl>Its password<input name=password type=password autocomplete=new-password required></label>
 <label class=fl>Site network(s) (optional)<input name=networks placeholder="192.168.50.0/24"></label>
@@ -1075,7 +1430,12 @@ def action(q, user, existing):
             raise A.ActionError(str(e))
     if op == "delete":
         delete_installer(q.get("name", ""))
-        return "Installer deleted."
+        return "The line is deleted. Make a new one here if you still need it."
+    if op == "renew":
+        try:
+            return renew_request(q.get("name", ""), user)
+        except ValueError as e:
+            raise A.ActionError(str(e))
     if op == "agent":
         cust = q.get("c", "")
         if cust not in existing:
@@ -1097,7 +1457,15 @@ if __name__ == "__main__":
         except Exception:
             logging.exception("email settings request failed")
         try:
+            __import__("site_install").root_nets()
+        except Exception:
+            logging.exception("site networks request failed")
+        try:
             __import__("phone_vpn").root_main()
         except Exception:
             logging.exception("phone VPN request failed")
+        try:
+            __import__("pc_vpn").root_main()
+        except Exception:
+            logging.exception("PC VPN request failed")
         sys.exit(root_main())

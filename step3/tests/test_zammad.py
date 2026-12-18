@@ -395,6 +395,9 @@ check(sum(1 for u in Z.users.values() if u.get("login") == "monitoring-hub-bwl")
 
 # 18. the alert assistant: ticket number in the email, AI advice as an internal note
 import alert_app  # noqa: E402
+import incidents  # noqa: E402
+_real_intercept = incidents.intercept
+incidents.intercept = lambda a: False      # hub 2.67.0: this checks the one-alert path (test_incidents.py does grouping)
 sent = []
 alert_app.send_email = lambda subj, html, text, *a: sent.append((subj, html, text))
 alert_app.ask_claude = lambda *a, **k: alert_app.Advice(headline="SRV2 disk nearly full", what_is_happening="x",
@@ -416,6 +419,49 @@ check(e and sent and f"#{e['number']}" in sent[-1][1] and "Ticket opened" in sen
 check(e and any(n.get("internal") and "Hub's AI advice" in n["body"] for n in notes(e["id"])), "AI advice added as an internal note")
 alert_app.handle({"alerts": [dict(a, status="resolved", endsAt=iso(time.time()))]})
 check(e and Z.tickets[e["id"]]["state"] == "pending close", "alert assistant: resolved alert closes the ticket")
+
+# 18b. hub 2.67.1: an incident (several alerts at one office) is ONE ticket listing every alert, with the timeline link;
+# alerts that join are a note; the ticket closes when the incident is over
+import incidents as INC  # noqa: E402
+INC.intercept = _real_intercept
+INC.HOLD_S = 3600
+INC._am_alerts = lambda: []
+INC._active = lambda: []
+INC._sites = lambda cust: {}
+import common as _cm  # noqa: E402
+_cm.prom = lambda q, at=None: []
+INC.timeline = lambda inc: []
+INC.advice = lambda inc, ev=None: None
+sent.clear()
+n_t = len(Z.tickets)
+SW = {"customer": "acme", "alertname": "SwitchUnreachable", "severity": "critical", "instance": "SW-1", "job": "snmp_switch"}
+P1 = {"customer": "acme", "alertname": "MachineDown", "severity": "critical", "instance": "PC11:9182", "job": "windows"}
+P2 = {"customer": "acme", "alertname": "MachineDown", "severity": "critical", "instance": "PC12:9182", "job": "windows"}
+P3 = {"customer": "acme", "alertname": "MachineDown", "severity": "critical", "instance": "PC13:9182", "job": "windows"}
+al = [dict(alert(x, time.time() - 20), fingerprint=f"fp{i}") for i, x in enumerate((SW, P1, P2))]
+alert_app.handle({"alerts": al})
+INC.flush(force=True)
+inc_e = [e for e in Zm.state()["open"].values() if e.get("incident")]
+it = Z.tickets.get(inc_e[0]["id"]) if inc_e else None
+check(len(Z.tickets) == n_t + 1 and it, f"incident: one ticket, not three ({len(Z.tickets) - n_t} made)")
+first = notes(it["id"])[0]["body"] if it else ""
+check(it and "incident, 3 problems, likely a switch" in it["title"] and "incident" in it["tags"], f"incident ticket title and tag: {it and it['title']}")
+check(all(x in first for x in ("SW-1", "PC11", "PC12")) and "/incident?id=" in first,
+      "the ticket lists every alert and links the timeline")
+check(sent and inc_e and f"#{inc_e[0]['number']}" in sent[-1][1], "the incident email carries the ticket number")
+iid = inc_e[0]["incident"] if inc_e else ""
+alert_app.handle({"alerts": [dict(alert(P3, time.time() - 5), fingerprint="fp9")]})
+INC.flush(force=True)
+INC._updates(force=True)
+check(it and "1 more alert joined" in notes(it["id"])[-1]["body"] and "PC13" in notes(it["id"])[-1]["body"],
+      "an alert that joins is added to the ticket as a note")
+check(len(Z.tickets) == n_t + 1, "and doesn't open a ticket of its own")
+for i, a in enumerate(al + [dict(alert(P3, time.time() - 5), fingerprint="fp9")]):
+    alert_app.handle({"alerts": [dict(a, status="resolved", endsAt=iso(time.time()))]})
+check(it and Z.tickets[it["id"]]["state"] in ("closed", "pending close") and "Incident over" in notes(it["id"])[-1]["body"],
+      f"incident over: ticket closed with a summary ({it and Z.tickets[it['id']]['state']})")
+check(it and f"ticket #{it['number']}" in INC.page(iid), "the incident page links its ticket")
+INC.intercept = lambda a: False
 
 # 19. paused: nothing new
 Zm.action({"op": "save", "url": ZURL, "token": TOKEN, "group": "IT", "sev_critical": "on", "staff": "on"}, "admin")

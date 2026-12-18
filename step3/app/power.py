@@ -68,7 +68,7 @@ def set_price(cust, value, user):
 # ---- queries -------------------------------------------------------------------
 def pc_watts(cust, inst=None):
     """PromQL: estimated watts per PC, only while the sensor task is fresh (a stopped task leaves an old file)."""
-    s = f'customer="{_q(cust)}"' + (f',instance="{_q(inst)}"' if inst else "")
+    s = f'customer="{_q(cust)}",job="windows"' + (f',instance="{_q(inst)}"' if inst else "")
     return (f"(max by (instance) (monitoring_power_estimated_watts{{{s}}}) and on (instance) "
             f"max by (instance) (time() - monitoring_cpu_temperature_timestamp_seconds{{{s}}} < 900))")
 

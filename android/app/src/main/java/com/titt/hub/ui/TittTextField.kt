@@ -36,13 +36,14 @@ fun TittTextField(
     label: (@Composable () -> Unit)? = null,
     placeholder: (@Composable () -> Unit)? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     singleLine: Boolean = false,
     minLines: Int = 1,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     if (!LocalTv.current) {
-        OutlinedTextField(value, onValueChange, modifier = modifier, label = label, placeholder = placeholder, leadingIcon = leadingIcon,
+        OutlinedTextField(value, onValueChange, modifier = modifier, label = label, placeholder = placeholder, leadingIcon = leadingIcon, trailingIcon = trailingIcon,
             singleLine = singleLine, minLines = minLines, visualTransformation = visualTransformation, keyboardOptions = keyboardOptions)
         return
     }
@@ -55,7 +56,7 @@ fun TittTextField(
     Box(modifier
         .border(if (focused) 3.dp else 0.dp, if (focused) Titt.Teal else Color.Transparent, RoundedCornerShape(6.dp))
         .clickable(interactionSource = src, indication = null) { editing = true }) {
-        OutlinedTextField(value, onValueChange, label = label, placeholder = placeholder, leadingIcon = leadingIcon,
+        OutlinedTextField(value, onValueChange, label = label, placeholder = placeholder, leadingIcon = leadingIcon, trailingIcon = trailingIcon,
             singleLine = singleLine, minLines = minLines, visualTransformation = visualTransformation, keyboardOptions = keyboardOptions,
             modifier = Modifier.fillMaxWidth().focusRequester(field).focusProperties { canFocus = editing }.onFocusChanged {
                 if (it.isFocused) hadFocus = true

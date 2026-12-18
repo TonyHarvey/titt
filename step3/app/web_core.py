@@ -91,7 +91,7 @@ nav a:hover{background:var(--ink2);color:#fff;text-decoration:none}nav a.on{back
 nav svg{width:18px;height:18px;flex:none}
 main{max-width:1180px;margin:auto;padding:20px 20px 40px}
 h1{font-size:24px;margin:4px 0 2px}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px;margin:22px 0 8px}
-.sub{color:var(--muted);margin:0 0 18px}.muted{color:var(--muted);font-size:13px}
+.sub{color:var(--muted);margin:0 0 18px}.ok-text{color:var(--ok-text)}.warn-text{color:var(--warn-text)}.bad-text{color:var(--bad-text)}.muted{color:var(--muted);font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:18px;margin-bottom:16px}
 .card>h3:first-child,.card>h2:first-child{margin-top:0}.card>h3:first-child{font-family:var(--head);font-size:19px;letter-spacing:-.01em;margin-bottom:12px}
 details.tool{border-top:1px solid var(--line);padding:10px 0}details.tool:last-child{padding-bottom:0}details.tool>summary{cursor:pointer}details.tool[open]>summary{margin-bottom:8px}
@@ -120,7 +120,7 @@ a.m.tile{display:block;color:inherit}a.m.tile:hover{text-decoration:none;box-sha
 .nrow{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-top:8px;align-items:center}.nrow .l{color:var(--muted)}.nrow .v{text-align:right;font-variant-numeric:tabular-nums}
 .alert{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)}.alert:last-child{border:0}
 .alert .what{flex:1;min-width:0}.alert .when{color:var(--muted);font-size:13px;white-space:nowrap}
-.phead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.custpick label{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted,#64748b)}.custpick select{min-width:160px}
+.phead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.custpick label{display:flex;gap:8px;align-items:center;white-space:nowrap;font-size:13px;color:var(--muted,#64748b)}.custpick select{min-width:160px}
 .notice{padding:12px 14px;border-radius:10px;background:var(--accent-soft);margin-bottom:16px}
 .err{color:var(--bad-text)}.notice.err{background:var(--bad-soft)}
 .empty{color:var(--muted);text-align:center;padding:18px}.grid+.card{margin-top:16px}h3.sect{margin:18px 0 10px;display:flex;align-items:center;gap:8px}
@@ -165,7 +165,7 @@ form.logout{margin-left:8px}form.logout button{background:none;border:1px solid 
 a.btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 18px;border:1px solid transparent;border-radius:10px;font-size:15px;line-height:1.5;background:var(--primary);color:var(--on-primary);font-weight:600;min-height:42px}
 a.btn.sec{background:var(--card);color:var(--text);border-color:var(--line)}a.btn.sec:hover{background:var(--bg);filter:none}a.btn:hover{text-decoration:none;filter:brightness(1.08)}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:0 16px}
-form.fx{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);margin:0}form.fx:last-child{border:0}
+form.fx,div.fx{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);margin:0}form.fx:last-child,div.fx:last-child{border:0}
 .fxt{flex:1;min-width:0}.fxt .muted{font-size:13px}input.fxi,select.fxi{width:150px;flex:none}
 .mlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
 a.mrow{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;color:var(--text)}
@@ -179,6 +179,14 @@ details.card>summary{cursor:pointer;list-style-position:inside}details.card[open
  .hbar{padding:10px 14px}main{padding:14px 12px 96px}h1{font-size:21px}
  nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);justify-content:space-around;padding:6px 4px calc(6px + env(safe-area-inset-bottom));gap:0}
  html,body{overflow-x:hidden}main{overflow-wrap:anywhere}
+ /* hub 2.61.2: 'anywhere' lets a table column shrink to one letter (Uninstall, off on purpose? stacked letter by letter).
+    Cells only break long words when the column can't grow; words never split mid-word, wide tables scroll in .tw. */
+ td,th{overflow-wrap:break-word}td button,td a.btn,td .badge,td a.badge{white-space:nowrap}
+ .tw:has(>table.stack){margin:0}table.stack,table.stack tbody{display:block}table.stack tr.h,table.stack tr:has(>th){display:none}
+ table.stack tr{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 16px;padding:10px 4px;border-bottom:1px solid var(--line)}
+ table.stack tr:last-child{border-bottom:0}table.stack td{display:block;padding:0;border:0;min-width:0}
+ table.stack td:first-child{flex:1 1 100%}table.stack td:last-child:not([data-l]){margin-left:auto}table.stack td:empty{display:none}
+ table.stack td[data-l]::before{content:attr(data-l);display:block;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
  nav{width:100vw;box-sizing:border-box}
  nav a{flex-direction:column;gap:2px;font-size:11px;padding:6px 2px;flex:1 1 0;min-width:0;text-align:center;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}nav a:hover{background:var(--bg);color:var(--text)}nav a.on{background:var(--accent-soft);color:var(--accent)}nav svg{width:22px;height:22px}
  .card{padding:14px}.kpi .v{font-size:22px}.kpis{grid-template-columns:repeat(2,1fr)}
@@ -217,7 +225,22 @@ NAV = [("/today", "today", "Today"), ("/", "overview", "Overview"), ("/machine",
 def cust_label(c):
     """How a customer's name is shown: CUSTOMER_NAMES (bwl=Brightwell Ltd) if set, else BWL / Home."""
     names = dict(x.split("=", 1) for x in os.environ.get("CUSTOMER_NAMES", "").split(",") if "=" in x)
-    return names.get(c) or (c.upper() if len(c) <= 3 else c.title())
+    return names.get(c) or _typed_names().get(c) or (c.upper() if len(c) <= 3 else c.title())
+
+
+_NAMES = {"at": 0, "names": {}}
+
+
+def _typed_names():
+    """Names typed on Add a customer (hub 2.71.0), read at most every 30 seconds."""
+    if time.time() - _NAMES["at"] > 30:
+        try:
+            import onboard
+            _NAMES["names"] = dict(onboard.settings().get("names") or {})
+        except Exception:
+            _NAMES["names"] = {}
+        _NAMES["at"] = time.time()
+    return _NAMES["names"]
 
 
 def shell(active, body, refresh=False):
@@ -843,6 +866,13 @@ def resolve_machine(text):
     ms = machines_cached()
     if "|" in t:
         return [m for m in ms if f"{m[0]}|{m[1]}".lower() == t]
+    try:       # hub 2.65.0: Proxmox and Linux hosts can be found too
+        import web_linux
+        ms = list(ms) + [(c, i) for c, i, _ in web_linux.hosts() if (c, i) not in set(ms)]
+    except Exception:
+        pass
+    if "|" in t:
+        return [m for m in ms if f"{m[0]}|{m[1]}".lower() == t]
     exact = [m for m in ms if m[1].split(":")[0].lower() == t or m[1].lower() == t]
     return exact or [m for m in ms if t in m[1].lower()]
 
@@ -905,7 +935,7 @@ def customers():
     return sorted(cs | {c for c, _ in machines_cached()})
 
 
-CUST_TABS = [("patch", "Patch nights"), ("security", "Security"), ("pcs", "All PCs"), ("remote", "Remote access"),
+CUST_TABS = [("patch", "Patch nights"), ("network", "Network"), ("security", "Security"), ("pcs", "All PCs"), ("remote", "Remote access"),
              ("agents", "Agents"), ("ad", "Active Directory"), ("reports", "Reports"), ("docs", "Documentation"),
              ("activity", "Activity")]
 
@@ -940,7 +970,7 @@ def back_url(q, msg):
     b, m = q.get("back", ""), q.get("m", "")
     c = q.get("c") or m.split("|")[0]
     msg = quote(str(msg)[:3000])
-    if b in ("ad", "patch", "agents", "pcs", "remote", "security", "reports", "activity-c"):
+    if b in ("ad", "patch", "agents", "pcs", "remote", "security", "reports", "activity-c", "network"):
         return f"/customer?c={quote(c)}&tab={b}&msg={msg}"
     if b == "overview":
         return f"/?c={quote(c)}&msg={msg}" if c else f"/?msg={msg}"
@@ -955,6 +985,8 @@ def back_url(q, msg):
     if "|" in m and b == "space":
         vol = re.sub(r"[^A-Za-z:]", "", q.get("volume", ""))[:2]
         return f"/machine?m={quote(m)}&tab=space" + (f"&vol={vol}" if vol else "") + f"&msg={msg}"
+    if "|" in m and b == "firewall":
+        return f"/machine?m={quote(m)}&tab=fix&fw=1&msg={msg}#firewall"
     if "|" in m:
         tab = {"admins": "access"}.get(b, b if b in dict(MACHINE_TABS) else "fix")
         return f"/machine?m={quote(m)}&tab={tab}&msg={msg}"

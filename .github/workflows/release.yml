@@ -10,6 +10,9 @@ permissions:
   contents: write
 jobs:
   release:
+    # Off unless the repo variable USE_ACTIONS is true (Settings > Secrets and variables > Actions > Variables),
+    # so nothing uses paid minutes by itself. Run workflow by hand still works. Without Actions: tools/release.sh.
+    if: vars.USE_ACTIONS == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,17 +39,24 @@ jobs:
           python3 step3/tests/test_store.py
           /tmp/t/bin/python step3/tests/test_agent_channel.py
           /tmp/t/bin/python step3/tests/test_diskspace.py
+          /tmp/t/bin/python step3/tests/test_firewall.py
           /tmp/t/bin/python step3/tests/test_pve_updates.py
+          /tmp/t/bin/python step3/tests/test_agent_update_vm.py
+          /tmp/t/bin/python step3/tests/test_fixed_wait.py
+          /tmp/t/bin/python step3/tests/test_incidents.py
+          python3 step3/tests/test_disk_verdict.py
       - name: Build
         if: steps.v.outputs.exists != '1'
         run: |
           mkdir -p dist
           cp INSTALL-GUIDE.md CHANGELOG.md step3/     # one copy in the repo (root); the bundle still carries both
           cp step4/agent/TITT-Agent.ps1 step3/app/    # the hub puts the job-channel agent on PCs itself (hub 2.58.0)
+          cp step4/customer/site/titt_site.py step3/app/    # the site helper the hub serves and installs (hub 2.69.0)
+          (cd step4/customer && tar czf ../../dist/customer-kits.tar.gz site proxmox network ups hardware)
+          cp dist/customer-kits.tar.gz step3/app/site-kit.tar.gz    # served to the site installer (hub 2.71.0)
           tar czf "dist/hub-${{ steps.v.outputs.hub }}.tar.gz" --exclude=__pycache__ step3
           cp step3/hub-install.sh dist/hub-install.sh
           (cd step4 && zip -qr "../dist/agent-${{ steps.v.outputs.agent }}.zip" agent)
-          (cd step4/customer && tar czf ../../dist/customer-kits.tar.gz site proxmox network ups hardware)
           awk -v h="${{ steps.v.outputs.hub }}" 'index($0,"## Hub " h)==1{p=1;print;next} p&&/^## Hub /{exit} p' CHANGELOG.md > dist/notes.md
           ls -la dist
       - name: Release

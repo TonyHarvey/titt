@@ -122,7 +122,7 @@ def wake(customer, machine, user):
 
 
 SETUP_SCRIPT = r"""$cs = Get-CimInstance Win32_ComputerSystem
-if ("$($cs.Model) $($cs.Manufacturer)" -match 'Virtual|VMware|KVM|Xen') { "This is a virtual machine: no setup needed, the hub starts it on its host instead."; return }
+if ("$($cs.Model) $($cs.Manufacturer)" -match 'Virtual|VMware|KVM|Xen|QEMU|Proxmox|Parallels') { "This is a virtual machine: no setup needed, the hub starts it on its host instead."; return }
 $wired = @(); $wifi = @()
 foreach ($a in @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -or $_.MediaType -eq '802.3' -or $_.MediaType -match '802\.11|Wireless' })) {
   $n = $a.Name

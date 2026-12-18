@@ -137,6 +137,11 @@ def items(web):
             for l, _ in prom(agent_version_q(f'customer="{cust}"')):
                 vers[l.get("instance")] = l.get("version", "")
             old = [i.split(":")[0] for i in machines if vers.get(i) != AGENT_VERSION]    # unknown counts as not up to date
+            try:      # say why it can't update yet (hub 2.64.1)
+                import expected_off
+                old = [m + (" switched off" if expected_off.get(cust, m) else "") for m in old]
+            except Exception:
+                pass
             if machines:
                 add(g, "agents", "Agents up to date", "done" if not old else "todo",
                     f"All {len(machines)} report v{AGENT_VERSION}." if not old else

@@ -48,6 +48,7 @@ import kotlinx.serialization.json.JsonObject
 import java.time.LocalTime
 
 private val TvBg = Color(0xFF0B1220)
+private const val PAGE_ROW = "\u0000page"
 private val TvCard = Color(0xFF131C2E)
 private val TvLine = Color(0xFF2A364D)
 private val TvText = Color(0xFFE6E9EF)
@@ -75,6 +76,8 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
     var today by remember { mutableStateOf<JsonObject?>(null) }
     var alerts by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var machines by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var lost by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    val router = LocalRouter.current
     var err by remember { mutableStateOf<String?>(null) }
     var updated by remember { mutableLongStateOf(0L) }
     var clock by remember { mutableStateOf(LocalTime.now()) }
@@ -83,7 +86,9 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
             try {
                 today = Hub.get("/today")
                 alerts = Hub.get("/alerts").arr("alerts")
-                machines = Hub.get("/machines").arr("machines")
+                val ms = Hub.get("/machines")
+                machines = ms.arr("machines")
+                lost = ms.arr("stopped")      // hub 2.68.0: machines the hub stopped checking
                 err = null; updated = System.currentTimeMillis()
             } catch (e: HubError) { err = e.message }
             delay(30_000)
@@ -98,7 +103,7 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
     val fixed = today?.num("fixed_count")?.toInt() ?: today?.arr("autofixes")?.count { it.str("ok") == "true" } ?: 0
     // Never say "All clear" from old data: if the hub hasn't answered for 2 minutes, the screen says so instead.
     val stale = err != null && (updated == 0L || System.currentTimeMillis() - updated > 120_000)
-    val allGood = alerts.isEmpty() && down.isEmpty() && needs.isEmpty() && !stale
+    val allGood = alerts.isEmpty() && down.isEmpty() && needs.isEmpty() && lost.isEmpty() && !stale
 
     Column(Modifier.fillMaxSize().background(TvBg).padding(horizontal = 32.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -129,7 +134,11 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
                     }
                 } else {
                     // (severity, what, where, customer, machine)
-                    val rows = down.map { listOf("Down", it.str("name") + " is down", it.str("customer"), it.str("customer"), it.str("machine")) } +
+                    // hub 2.79.0: an incident first (one line, its likely cause, opens the timeline), then the rest
+                    val incs = alerts.map { it.obj("incident") }.filter { it.str("id").isNotEmpty() }.distinctBy { it.str("id") }
+                    val rows = incs.map { listOf("critical", it.str("title") + ". Likely cause: " + it.str("cause"), "Open the timeline", PAGE_ROW, it.str("path")) } +
+                        lost.map { listOf("warning", "The hub stopped checking " + it.str("name"), it.str("customer") + " · " + it.str("why"), it.str("customer"), it.str("machine")) } +
+                        down.map { listOf("Down", it.str("name") + " is down", it.str("customer"), it.str("customer"), it.str("machine")) } +
                         alerts.filter { it.str("name") != "MachineDown" }.map {
                             val host = hostOf(it.str("machine"))
                             // the summary often starts with the machine name: drop it, the right-hand column shows it
@@ -144,7 +153,7 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
                         val (sev, what, where, c, m) = rows[idx]
                         val r = RoundedCornerShape(12.dp)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.fillMaxWidth().padding(3.dp).tvTile(r, { if (m.isNotEmpty()) openMachine(c, m) else openTab("alerts") })
+                            modifier = Modifier.fillMaxWidth().padding(3.dp).tvTile(r, { if (c == PAGE_ROW) router.go(m) else if (m.isNotEmpty()) openMachine(c, m) else openTab("alerts") })
                                 .background(Color(0x14FFFFFF), r).padding(horizontal = 16.dp, vertical = 10.dp)) {
                             Box(Modifier.size(12.dp).background(if (sev == "critical" || sev == "Down") toneColors(Tone.Bad).first else toneColors(Tone.Warn).first, CircleShape))
                             Column(Modifier.weight(1f)) {
@@ -164,7 +173,8 @@ fun TvScreen(openMachine: (String, String) -> Unit, openTab: (String) -> Unit) {
                 val target = labels.str("customer").takeIf { it.isNotEmpty() && labels.str("instance").isNotEmpty() }?.let { it to labels.str("instance") }
                     ?: machineFromLink(x.str("link"))
                 val r = RoundedCornerShape(16.dp)
-                Row(Modifier.weight(1f).tvTile(r, { target?.let { (c, m) -> openMachine(c, m) } ?: openTab("today") }).background(TvCard, r).padding(18.dp),
+                Row(Modifier.weight(1f).tvTile(r, { target?.let { (c, m) -> openMachine(c, m) }
+                    ?: x.str("link").takeIf { it.startsWith("/") }?.let { router.go(it) } ?: openTab("today") }).background(TvCard, r).padding(18.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     val bad = (x.num("score") ?: 0.0) >= 80

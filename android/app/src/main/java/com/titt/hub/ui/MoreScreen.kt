@@ -63,6 +63,7 @@ fun MoreScreen(onSignedOut: () -> Unit) {
                     NavRow("Ask the hub", "Questions about your networks, and basic tasks") { router.go("/chat") }
                     NavRow("Overview", "Every machine, grouped by customer") { router.go("/") }
                     NavRow("Settings", "Auto-heal, ignored alerts, customers, hub health, upkeep") { router.go("/settings") }
+                    NavRow("Add a customer", "Name and where the site box goes: Proxmox, Hyper-V, Windows, NAS, or no site box") { router.go("/settings?tab=customers") }
                 }
             }
             item {
@@ -72,7 +73,7 @@ fun MoreScreen(onSignedOut: () -> Unit) {
                     cs?.forEach { c ->
                         // hub 2.52.1: "domain" is false at a workgroup (home), which has no Active Directory
                         val ad = if (c.str("domain") != "false") "AD, " else ""
-                        NavRow(c.str("label"), "Patch nights, security, PCs, remote access, agents, ${ad}reports") { router.go("/customer?c=" + android.net.Uri.encode(c.str("id"))) }
+                        NavRow(c.str("label"), "Network map, patch nights, security, PCs, firewall, remote access, agents, ${ad}reports") { router.go("/customer?c=" + android.net.Uri.encode(c.str("id"))) }
                     }
                 }
             }

@@ -42,7 +42,7 @@
     metrics_path: /snmp
     params:
       auth: [draytek]
-      module: [if_mib]
+      module: [if_mib, system]     # system: sysUpTime, for "router restarted" (newer snmp_exporters left it out of if_mib)
     file_sd_configs:
       - files: ["/etc/prometheus/targets-network/snmp-*.yml"]
     relabel_configs:

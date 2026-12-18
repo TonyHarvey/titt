@@ -182,6 +182,31 @@ check(A.no_account("bwl", "PC1") == "", "a machine with an approved agent needs 
 big = "$x = '" + "a" * 20000 + "'; $x.Length"
 check(A._ps("bwl", "PC1", big) == "20000", "a long script (20 KB, too long for WinRM's one command line) runs")
 
+# hub 2.67.0: "Test the network from this PC" runs through the agent, and its speed check talks to the hub's
+# /agent/v1/speed over HTTPS with the pinned certificate and a one-off token
+import nettest as NT  # noqa: E402
+J._set_channel("bwl", hub_url=URL)
+check(NT.start("bwl", "PC1:9182", "tester", "127.0.0.1"), "a network test starts")
+check(not NT.start("bwl", "PC1:9182", "tester"), "a second one isn't started while the first runs")
+deadline = time.time() + 150
+while time.time() < deadline and NT.running("bwl", "PC1"):
+    time.sleep(1)
+res = (NT.results("bwl", "PC1") or [{}])[0]
+r_ = res.get("result") or {}
+sp = r_.get("speed") or {}
+check(not res.get("error") and r_.get("v") == 1 and "verdict" in res,
+      f"the network test's result comes back and gets a verdict: {res.get('error', '')[:300]} {str(r_)[:300]}")
+check((sp.get("down_mbps") or 0) > 0 and (sp.get("down_mb") or 0) > 0.5,
+      f"speed to the hub: the download from /agent/v1/speed works with the pinned certificate: {sp}")
+check((sp.get("up_mbps") or 0) > 0 and (sp.get("up_mb") or 0) > 0.5, f"speed to the hub: the upload works (fixed length, works on PowerShell 5.1): {sp}")
+x = r_.get("extra") or {}
+check(x.get("target") == "127.0.0.1" and x.get("sent", 0) >= 1, f"the extra address is pinged: {x}")
+print("     verdict:", (res.get("verdict") or {}).get("headline"), "|", (res.get("verdict") or {}).get("facts"))
+import requests as _rq  # noqa: E402
+r_ = _rq.get(f"{URL}/agent/v1/speed?t=made-up&n=1000", verify=False, timeout=10)
+check(r_.status_code == 403, "the speed check refuses a made-up token")
+J._set_channel("bwl", hub_url="")
+
 # a job that isn't signed by the hub, or is for another computer, is never run
 marker = os.path.join(STATE, "must-not-exist.txt")
 raw = json.dumps({"id": "0123456789abcdef", "agent": aid, "customer": "bwl", "machine": "PC1", "issued": int(time.time()),
@@ -253,7 +278,7 @@ J._set_channel("bwl", hub_url="")
 
 # the page card
 html = J.card("bwl", "csrf", lambda s: str(s), lambda t: "x ago", PIN, True, ["PC1:9182", "PC2:9182"])
-check("PC2" in html and "revoked" in html and "-EnrollToken" in html, "Customer > Agents shows the job channel card")
+check("PC2" in html and "revoked" in html and "-EncodedCommand" in html, "Customer > Agents shows the job channel card")
 check(J.action({"c": "bwl", "op": "forget", "agent": aid}, "tester").endswith("removed from the list."), "a revoked agent can be removed")
 
 print()

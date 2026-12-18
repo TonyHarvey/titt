@@ -476,13 +476,14 @@ def main():
     check(LI.verify("bwl", "NOPE", now, now + 60) is None, "nothing logged before: nothing to compare")
     import actions as A
     from datetime import datetime as _dt
-    A.audit({"customer": "bwl", "machine": "SRV1:9182", "action": "fix", "fix": "restart-spooler", "stage": "done", "result": "ok"})
+    A.audit({"customer": "bwl", "machine": "SRV1:9182", "action": "fix", "fix": "update-agent", "stage": "done", "result": "ok"})
+    A.audit({"customer": "bwl", "machine": "SRV1:9182", "action": "fix", "fix": "restart-service", "stage": "done", "result": "ok"})
     t_fix = _dt.fromisoformat(A.audit_tail(1)[0]["time"]).timestamp()
     out = LI.verify_fixes(now=t_fix + 45 * 60)
     out2 = LI.verify_fixes(now=t_fix + 46 * 60)
     chk = [e for e in A.audit_tail(20) if e.get("action") == "fix-check"]
-    check(len(out) == 1 and not out2 and chk and chk[-1]["fix"] == "restart-spooler",
-          f"watchers checks a fix once, 30-90 min after, into the activity log {out} {chk[-1:] }")
+    check(len(out) == 1 and not out2 and chk and chk[-1]["fix"] == "restart-service" and len(chk) == 1,
+          f"watchers checks a repair fix once, 30-90 min after, into the activity log; not an agent update {out} {chk[-1:] }")
 
     # what changed, from the logs
     import pcdiag

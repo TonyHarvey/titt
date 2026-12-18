@@ -28,6 +28,11 @@ Endpoints (all JSON):
   POST /api/v1/form             {action, method, fields} -> press a button / submit a form on any hub page
   GET  /api/v1/file?path=       -> a download (report PDF, documentation, site installer)
   GET  /api/v1/events?fp=       -> long poll (up to 50 s): returns as soon as the set of firing alerts differs from fp
+
+hub 2.79.0 (app 1.6.0): an alert in an open incident carries "incident" {id, title, cause, path}, and "held" when it is
+held back behind another problem (it isn't emailed on its own, so the app doesn't buzz for it either). /machines lists
+"stopped" machines (checked until recently, then dropped off their site's list); /machine answers for those too, and
+carries "network" (where it's plugged in) and "nettest" (the last Test the network from this PC).
 """
 import hashlib
 import json
@@ -181,7 +186,7 @@ def login(h, W, d):
 
 
 # ------------------------------------------------------------------ reading
-def _alert(W, labels, ann, since):
+def _alert(W, labels, ann, since, inc=None):
     import fixes
     out = {"labels": labels, "name": labels.get("alertname", ""), "severity": labels.get("severity", "warning"),
            "customer": labels.get("customer", ""), "machine": labels.get("instance", ""),
@@ -193,9 +198,82 @@ def _alert(W, labels, ann, since):
         f = fixes.for_alert(labels)
     except Exception:
         f = None
-    if f:
+    done = fixes.recently_fixed(labels) if f else None
+    if done is not None:        # hub 2.78.4: fixed, waiting for the machine's next report: no second Fix button
+        out["fixed_minutes_ago"] = done
+        out["summary"] += f" (fixed {done} min ago, waiting for the next report)" if done else " (fixed just now, waiting for the next report)"
+    elif f:
         out["fix"] = {"fix": f[0], "params": f[1], "title": f[2]}
+    m = (inc or {}).get((labels.get("customer"), _akey(labels)))
+    if m:
+        out["incident"] = m["incident"]
+        if m.get("held"):
+            out["held"] = m["held"]
+    elif inc is not None:
+        w = _waiting(labels, since, inc.get("_queued", {}))
+        if w:
+            out["wait"] = w
     return out
+
+
+SETTLE = 45      # seconds: Alertmanager's group wait plus a margin, before the hub's incident check has seen an alert
+
+
+def _waiting(labels, since, queued):
+    """Why the phone should hold this alert's notification for now (as the email is held), or "":
+    "planned": down because the hub restarted it (notified only if it isn't back in time, like the email);
+    "grouping": waiting its minute to see whether it's part of an incident."""
+    k = (labels.get("customer"), _akey(labels))
+    if k in queued:
+        return queued[k]
+    try:
+        import incidents
+        import noise
+        if incidents.HOLD_S > 0 and labels.get("customer"):
+            t = noise._ts(since)
+            if t and time.time() - t < incidents.HOLD_S + SETTLE:
+                return "grouping"
+    except Exception:
+        pass
+    return ""
+
+
+def _akey(labels):
+    try:
+        import incidents
+        return incidents._akey(labels)
+    except Exception:
+        return None
+
+
+def _incidents_now():
+    """{alert key: {"incident": {...}, "held": "..."}} for the alerts in incidents that are still open (hub 2.67.0)."""
+    try:
+        import incidents
+        out = {}
+        for i in incidents.recent(days=2):
+            if i.get("end"):
+                continue
+            live = [m for m in i.get("members", []) if not m.get("end")]
+            info = {"id": i["id"], "path": "/incident?id=" + i["id"], "customer": i["customer"],
+                    "title": f"Incident at {incidents.site_title(i['site'])}: {len(live)} problem{'s' if len(live) != 1 else ''} at once",
+                    "cause": incidents.cause_text(i), "start": i["start"]}
+            for m in live:
+                out[(i["customer"], incidents._akey(m.get("labels") or {}))] = {"incident": info, "held": m.get("held") or ""}
+        queued = {}
+        with incidents._lock:
+            for b in incidents._pending.values():
+                for a in b["alerts"]:
+                    lab = a.get("labels", {})
+                    queued[(lab.get("customer"), incidents._akey(lab))] = "grouping"
+            for x in incidents._planned.values():
+                lab = (x.get("alert") or {}).get("labels", {})
+                queued[(lab.get("customer"), incidents._akey(lab))] = "planned"
+        out["_queued"] = queued
+        return out
+    except Exception:
+        log.exception("incidents read failed")
+        return {"_queued": {}}
 
 
 def _fp_one(labels):
@@ -207,7 +285,8 @@ def _fp_one(labels):
 
 
 def _alerts(W):
-    return [_alert(W, l, a, s) for l, a, s in W._active_alerts()]
+    inc = _incidents_now()
+    return [_alert(W, l, a, s, inc) for l, a, s in W._active_alerts()]
 
 
 def me(W, q, h):
@@ -230,7 +309,7 @@ def today(W, q, h):
             try:
                 import fixes
                 f = fixes.for_alert(x["labels"])
-                if f:
+                if f and fixes.recently_fixed(x["labels"]) is None:
                     x["fix"] = {"fix": f[0], "params": f[1], "title": f[2]}
             except Exception:
                 pass
@@ -260,7 +339,19 @@ def machines(W, q, h):
     out = [{"customer": c, "machine": i, "name": i.split(":")[0], "up": up.get((c, i), 0) == 1,
             "alerts": counts.get((c, i), 0), "role": roles.get((c, i), ""),
             "off_on_purpose": W.expected_off.is_set(c, i)} for c, i in W.machines()]
-    return {"machines": out, "customers": [{"id": c, "label": W.cust_label(c)} for c in W.customers()]}
+    return {"machines": out, "customers": [{"id": c, "label": W.cust_label(c)} for c in W.customers()], "stopped": _stopped()}
+
+
+def _stopped(c=None, i=None):
+    """hub 2.68.0: machines the hub stopped checking (they'd otherwise vanish from the app without a word)."""
+    try:
+        import stopped
+        rows = [stopped.one(c, i)] if c else stopped.find()
+        return [{"customer": r["customer"], "machine": r["instance"], "name": r["name"], "job": r["job"], "last": r["last"],
+                 "why": r["why"], "fix": r["fix"]} for r in rows if r]
+    except Exception:
+        log.exception("stopped machines read failed")
+        return []
 
 
 def _one(W, expr):
@@ -274,7 +365,13 @@ def _one(W, expr):
 def machine(W, q, h):
     c, i = q.get("c", ""), q.get("i", "")
     if (c, i) not in set(W.machines()):
-        raise ApiError("Unknown machine.", 404)
+        lost = _stopped(c, i) if c and i else []
+        if not lost:
+            raise ApiError("Unknown machine.", 404)
+        r = lost[0]
+        return {"customer": c, "customer_label": W.cust_label(c), "machine": i, "name": i.split(":")[0], "role": "",
+                "glance": {"up": False, "off_on_purpose": False, "disks": []}, "facts": [], "alerts": [], "restart_blockers": [],
+                "volumes": ["C:"], "fix_warning": "", "fresh_since": None, "stopped": r}
     s = f'customer="{c}",instance="{i}"'
     down = _one(W, f'up{{{s},job="windows"}}') != 1
     g = {"up": not down, "off_on_purpose": W.expected_off.is_set(c, i)}
@@ -314,7 +411,48 @@ def machine(W, q, h):
         warn, fresh = "", None
     return {"customer": c, "customer_label": W.cust_label(c), "machine": i, "name": i.split(":")[0], "role": role,
             "glance": g, "facts": W.machine_facts(c, i), "alerts": mine, "restart_blockers": blockers,
-            "volumes": [d["volume"] for d in disks] or ["C:"], "fix_warning": warn, "fresh_since": fresh}
+            "volumes": [d["volume"] for d in disks] or ["C:"], "fix_warning": warn, "fresh_since": fresh,
+            "network": _network(c, i), "nettest": _nettest(c, i)}
+
+
+def _network(c, i):
+    """hub 2.67.0: where it's plugged in (switch and port), with anything wrong with that port. None on Wi-Fi/no switches."""
+    try:
+        import sitemap
+        w = sitemap.where(c, i)
+    except Exception:
+        return None
+    if not w:
+        return None
+    sp = w.get("mbps")
+    moved = (w.get("before") or {})
+    return {"switch": w["switch"], "port": str(w["port_name"]), "mbps": sp, "up": w.get("up"),
+            "speed": "" if not sp else f"{sp // 1000} Gb/s" if sp >= 1000 else f"{sp} Mb/s",
+            "moved_from": f"{moved.get('switch')} {moved.get('port_name') or ''}".strip() if moved.get("switch") else "",
+            "hints": [{"tone": t, "text": x} for t, x in (w.get("hints") or []) if t]}
+
+
+def _nettest(c, i):
+    """The last "Test the network from this PC" (hub 2.67.0), and whether one is running."""
+    try:
+        import nettest
+        res = nettest.results(c, i)
+        run = nettest.running(c, i)
+    except Exception:
+        return None
+    last = res[0] if res else None
+    out = {"running": bool(run)}
+    if last:
+        out["at"] = last.get("at")
+        out["by"] = last.get("by", "")
+        if last.get("error"):
+            out.update(tone="bad", summary="The test failed: " + str(last["error"]))
+        else:
+            v = last.get("verdict") or {}
+            bad = [x for x in v.get("findings", []) if x.get("tone") == "bad"]
+            out.update(tone=v.get("tone", ""), summary=(bad[0]["title"] if bad else v.get("headline", "")),
+                       findings=[{"tone": x.get("tone", ""), "title": x.get("title", "")} for x in v.get("findings", [])][:8])
+    return out
 
 
 def fix_catalogue(W, q, h):
@@ -351,7 +489,9 @@ def activity(W, q, h):
 
 
 def _fingerprint(alerts_):
-    return hashlib.sha1(",".join(sorted(a["fp"] for a in alerts_)).encode()).hexdigest()[:16]
+    # hub 2.79.0: an alert joining an incident, or ending its wait, changes it too, so the app hears about that
+    return hashlib.sha1(",".join(sorted(a["fp"] + (a.get("incident") or {}).get("id", "") + a.get("wait", "") + a.get("held", "")[:1]
+                                        for a in alerts_)).encode()).hexdigest()[:16]
 
 
 def events(W, q, h):

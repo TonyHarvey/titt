@@ -131,9 +131,61 @@ def outdated(customer):
     return sorted(m for m in up if vers.get(m) != AGENT_VERSION)
 
 
+def _vm_route(c, m):
+    """(host, vmid) when this machine should be updated through its Proxmox host instead: it's a Windows VM there, its
+    job-channel agent isn't online, and WinRM doesn't answer (hub 2.71.0). None otherwise."""
+    try:
+        import agent_jobs
+        if agent_jobs.mode(c) != "winrm" and agent_jobs.online(c, m):
+            return None
+        import pve_vm_agent
+        if not pve_vm_agent.has_hosts(c):
+            return None
+        ip = A.machine_ip(c, m)
+        vm = pve_vm_agent.find_vm(c, m, ip)
+        if vm and not A.port_open(ip, 5985):
+            return vm
+    except Exception:
+        pass
+    return None
+
+
+def start(c, todo, s, user, how):
+    """Start the update on these machines: the job channel or WinRM (A._ps), or through the Proxmox host for VMs that have
+    neither. Returns one line per machine."""
+    import pve_vm_agent
+    results, vms = [], []
+    for m in todo:
+        vm = _vm_route(c, m)
+        if vm:
+            vms.append((m, *vm))
+            continue
+        if A.no_account(c, m.split(":")[0]):
+            results.append(f"{m}: skipped (no admin account for it)")
+            continue
+        try:
+            A.machine_ip(c, m)
+            A._ps(c, m, s)
+            A.audit({"customer": c, "machine": m, "action": "fix", "fix": "update-agent", "stage": "done",
+                     "user": user, "result": f"started ({how})"})
+            results.append(f"{m}: started")
+        except A.WinRMClosed:
+            try:
+                why = pve_vm_agent.why_not(c, m)
+            except Exception:
+                why = ""
+            results.append(f"{m}: not reachable (WinRM is off there and it isn't on the job channel yet"
+                           + (f"; {why}" if why else ": set it up on Customer > Agents, or turn WinRM on at the PC") + ")")
+        except Exception as e:
+            results.append(f"{m}: failed ({str(e)[:160]})")
+    if vms:
+        done = pve_vm_agent.update(c, vms, user)
+        results += [done[m] for m, _, _ in vms]
+    return results
+
+
 def update_all(user, customer=None):
     """Start the agent update on every online machine that's behind: one customer's, or every customer's."""
-    import json
     customers = [c for c in store.read(A.CONF_FILE) if not customer or c == customer]
     results = []
     for c in customers:
@@ -145,16 +197,5 @@ def update_all(user, customer=None):
         except Exception as e:
             results.append(f"{c}: {e}")
             continue
-        for m in todo:
-            if A.no_account(c, m.split(":")[0]):
-                results.append(f"{m}: skipped (no admin account for it)")
-                continue
-            try:
-                A.machine_ip(c, m)
-                A._ps(c, m, s)
-                A.audit({"customer": c, "machine": m, "action": "fix", "fix": "update-agent", "stage": "done",
-                         "user": user, "result": "started (bulk)"})
-                results.append(f"{m}: started")
-            except Exception as e:
-                results.append(f"{m}: failed ({str(e)[:80]})")
+        results += start(c, todo, s, user, "bulk")
     return results or [f"Every online machine is already on agent v{AGENT_VERSION}."]

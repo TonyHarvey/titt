@@ -144,6 +144,8 @@ def _stop_checking(cust, name, user, job):
 
     def f(s):
         was_added.update(s.get("added", {}).pop(name, None) or {})
+        if was_added:
+            s.setdefault("removed", {})[name] = {"at": time.time(), "by": user}
         if job == "windows":
             s.get("found", {}).pop(name.upper(), None)
             s.setdefault("ignored", {})[name.upper()] = {"name": name, "ip": was_added.get("ip", ""),

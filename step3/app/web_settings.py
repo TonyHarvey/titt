@@ -316,6 +316,11 @@ def settings_page(q, msg="", prom_ui=""):
             logging.exception("set-up checklist failed")
         h.append(hub_health())
         h.append(healthtest_card())
+        try:
+            import snapshot
+            h.append(snapshot.card(CSRF, esc))
+        except Exception:
+            logging.exception("test snapshot card failed")
     elif tab == "hub":
         h.append(hub_upkeep(q))
     else:

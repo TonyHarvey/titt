@@ -8,6 +8,435 @@ How to check what you're running:
 
 When I send a new build, its hub and agent version numbers are listed here.
 
+## Hub 2.79.0 / TITT for Android 1.6.0 (18 Dec 2026)
+
+The Android app caught up with the hub. Since app 1.5.0 the hub gained incidents, the network map and test, machines
+it stopped checking, firewall exceptions, new ways to add a customer and "fixed, waiting" alerts; most of it already
+showed in the app as plain pages, but some of it didn't work well there. Needs both the hub and the app updated; an
+older app on this hub, or this app on an older hub, works as before.
+
+* **Incidents in the app.** Alerts that start together at one office show under one incident on Alerts (the likely
+  cause first, anything held back behind it last, with "Open the timeline"), on Today (What broke lists the incidents;
+  Needs you's incident item now has its "Open the timeline" button, which was missing), and on the TV dashboard.
+* **One notification per incident, like the email.** The phone no longer buzzes once for every machine behind a switch
+  that went down. It waits the same minute the email does to see whether alerts belong together, then posts one
+  notification naming the office and the likely cause (tap: the timeline). Alerts held back behind another problem,
+  and servers the hub restarted itself (patch night, update job, Restart) aren't notified unless the email would be.
+* **Machines the hub stopped checking** (hub 2.68.0) are listed on Machines and the TV dashboard instead of vanishing,
+  and their machine screen says why and what to do (it said "Unknown machine" before).
+* **Machine screen:** a Network card says which switch port it's plugged into, at what speed, with any port problems,
+  and the last network test's result, with a button to run "Test the network from this PC". "Firewall exceptions"
+  opens the Fix it tab reading the PC's exceptions live. Alerts fixed a moment ago say "fixed, waiting".
+* **Pages that update themselves now do in the app too:** the network test, Add a customer's steps and the health
+  test reload until done. Live check no longer starts a new check every time the page reloads.
+* **Forms:** Firewall exceptions only shows the boxes for what you're adding (a program's path only for a program,
+  addresses only for "Only these addresses"), and doesn't send the hidden ones. Boxes with suggestions on the web page
+  (the admin account's Machine) offer them in the app. Customer pickers switch as soon as you pick. Add a customer's
+  "where does the site box go" choices are cards with their description, not one long run-on line.
+* **Lists:** "Filter by name" over Installed programs and All programs works in the app.
+* **Downloads:** "Download a set-up file for a PC" (no site box), the site's set-up file, test snapshots, the Wi-Fi
+  policy script and saved recordings download instead of opening an empty page.
+* More screen: Add a customer; the customer line mentions the network map and firewall.
+* New test step3/tests/test_app_api.py (in hub-checks and tools/release.sh).
+
+## Hub 2.78.6 (18 Dec 2026)
+
+* **Overview > "Containers and VMs on ..." now uses the host's own name.** The card was titled with the name the Proxmox
+  kit gave the host (e.g. "pve-192.168.60.20") instead of the name on its card under "Proxmox and Linux hosts"
+  (e.g. "BWL-PROXMOX"). The hub now matches the two by the host's address, then by its Proxmox node name, so both
+  cards say the same. Nothing to change on the site; a host it can't match keeps its old name.
+
+## Hub 2.78.5 (17 Dec 2026)
+
+Fixes now reach Windows VMs on Proxmox that have WinRM off (seen on OFFICE-PC1: "Turn on the Private firewall profile" said
+"WinRM is off" although its host is set up). Agent updates already went through the host; fixes didn't. When a fix finds
+WinRM off on a Windows VM that isn't on the job channel yet, the hub now puts it on the job channel through its Proxmox
+host (QEMU guest agent) and says so: nothing is changed on that try, and the fix works when it's pressed again 2 to 3
+minutes later, as does every later fix. If the VM's job-channel agent is waiting for approval, or hasn't been in touch,
+the message says that instead. Agent updates and job-channel set-up no longer look up a machine's address in Prometheus
+when the customer has no Proxmox host on the hub.
+
+## Hub 2.78.4 (17 Dec 2026)
+
+Alerts now update as soon as they're fixed. After any fix in Fix it succeeds, the hub asks the machine to send its
+inventory, events and backups reports straight away, so the alert clears within a few minutes instead of at the next
+hourly report. Until that report arrives, the alert says "Fixed N min ago: waiting for the next report" instead of
+offering the same fix again (Overview, Today, the machine's Fix it tab and the app). Auto-fix also waits. If the alert
+is still there 45 minutes after the fix, the fix is offered again.
+
+## Hub 2.78.3 (17 Dec 2026)
+
+Fix: Fix it > Turn on the firewall could run out of time on a busy server ("The job ran longer than 110 seconds and was
+stopped", seen on SQL-APP). Listing the connections into the machine looked up the listening ports once per connection;
+it now reads them once. The firewall wasn't changed when that happened: the step that switches it on comes after.
+
+## Hub 2.78.2 (17 Dec 2026)
+
+Agent updates through Proxmox (2.71.0) skipped a Windows VM that was off at the host's last check, because the hub's VM
+list is only refreshed every 6 hours. It now tries any Windows VM with that name or address (the host checks the VM's
+guest agent answers first). When a machine still can't be matched, the message says when each host's list was last
+read, names a matching VM whose Proxmox OS type isn't Windows, and reminds you that a VM on a host the hub doesn't look
+after can't be reached that way.
+
+## Hub 2.78.1 (17 Dec 2026)
+
+Fix: the alerts waiting to be grouped into an incident (hub 2.67.1/2.78.0) were saved to incident-pending.json in the
+hub's working folder instead of its state folder, so they didn't survive an upgrade, and the 2.78.0 bundle carried an
+empty copy of the file. They're now kept in the state folder (with the rest of the hub's data) and the stray copy is gone.
+
+## Hub 2.78.0 / agent 1.9.2 (17 Dec 2026)
+
+(Built 16 Dec as 2.67.1 / agent 1.8.3 in PR 67, merged now.)
+
+Filling gaps between the hub's parts.
+
+* **Zammad and incidents:** an incident now opens one ticket for the whole thing. The ticket names the office and the
+  likely cause, lists every alert in it (each with a link to the machine), and links the incident's timeline. Alerts
+  that join later are added as a note. When everything has cleared, a summary is added and the ticket closes, following
+  your Zammad close setting. Before, the ticket was the likely-cause alert's own ticket, and it didn't list the others.
+  The incident page links its ticket.
+* **Restarts of servers by the hub aren't alerts:** while the hub is installing updates that restart a server (a patch
+  night or an update job), or after someone presses Restart in the hub, its "down" alerts are held back. If it's back
+  within 45 minutes there's no email at all. If it isn't, you get the usual email, saying it was restarted by the hub
+  and hasn't come back.
+* **Nothing lost on a hub restart:** alerts waiting their minute to be grouped into an incident are saved, and they're
+  picked up again after a restart or upgrade. Before, they weren't emailed until Alertmanager sent them again (up to
+  12 hours later).
+* **Today:** "What broke" lists the incidents in the window. "Needs you" shows an open incident as one item (office,
+  likely cause, timeline link), not one item for each machine in it.
+* **Ask:** the AI knows the incidents of the last 7 days and each office's internet, VPN, router, switch and phone
+  system status. For a machine you name, it also knows where it's plugged in and its last network test.
+* **Laptops on battery kept stopping reporting (agent 1.8.3, found in your hub's data):** the agent's inventory, events
+  and backups tasks used Windows' default "don't start on battery, stop when going on battery". JDOE-LT and
+  BWL-LT01 showed "monitoring scripts have stopped running" while they were plainly on. The tasks now run on battery.
+  The hub's update jobs and the Windows.old clean-up run on battery too, so a button pressed for a laptop away from its
+  charger no longer waits for hours. Laptops pick up agent 1.8.3 at their next restart, or from Customer > Agents >
+  Update now.
+* **Router restarts weren't seen:** the routers' SNMP job only walked the interface tables. Newer snmp_exporter
+  releases leave the router's uptime out of that module, so "router restarted" never fired and the Network cards had no
+  uptime. The router and switch jobs now also read the `system` module. On each site's Prometheus container, as root,
+  paste this one line:
+  `sed -i.bak-uptime 's/module: \[if_mib\]$/module: [if_mib, system]/' /etc/prometheus/prometheus.yml && promtool check config /etc/prometheus/prometheus.yml && systemctl restart prometheus`
+* **Site kit:** install-arp.sh and install-switches.sh now match the indent of the jobs already in prometheus.yml. BWL lists its jobs at column 0, so adding the ARP job failed promtool there (it put the old file back).
+* **Health test:** new checks for Zammad (signed in, and nothing waiting to be sent) and each customer's network
+  probes (internet, routers, switches, phone system).
+
+## Hub 2.77.0 (17 Dec 2026)
+
+* Add a customer has a fifth place for the site box: **NAS or Linux server, with Docker**. One line, pasted as root on
+  a Synology, QNAP, UGREEN or TrueNAS box, or any Linux server with Docker, starts the site box as containers: the VPN
+  to the hub (wireguard-go where the kernel has no WireGuard, as on Synology) with the job relay, Prometheus, the
+  internet and router checks, SNMP, node exporter for the NAS's own health, and the site helper. The images are the
+  Prometheus project's own, pinned. Fixes at that customer go through the agents (no WinRM through the box), set by
+  itself, as for the Windows services box. INSTALL-GUIDE Part AW.
+* Site helper 1.3.0: Docker mode (restarts snmp_exporter through a small file instead of systemctl).
+* New test tests/test_site_docker.py runs the Docker site box for real (needs root and Docker).
+
+## Hub 2.76.0 (17 Dec 2026)
+
+* Customer > Agents > **Extras**: server hardware cards (Dell iDRAC, HPE iLO), switches and the phone system are now
+  forms on the hub instead of scripts on the site box. Type a name, an address and, the first time, the SNMP community.
+  Devices the network scan found are suggested. The site helper adds them within 2 minutes, checks with promtool and
+  puts everything back if something stops answering. Remove takes them off the same way.
+* Site helper 1.2.0 (rule "extras"). A UPS on a NAS still uses ups/install-ups-remote.sh (it installs a program).
+* New test (tests/test_page_pointers.py): every "Settings > ...", "Customer > ..." and "Machine > ..." in the pages and
+  guides names a real tab, and every copy-and-paste line runs as it is. It fixed three pointers that led nowhere.
+
+## Hub 2.75.0 (17 Dec 2026)
+
+* Customer > Agents starts with **Getting this site ready**: one checklist worked out from what the hub can see (site
+  box reporting, Proxmox host, internet and router, site helper, machines found, agent on PCs), with one button on each
+  line that isn't done. When everything is ticked it folds away, and opens again if something stops working.
+* **Put the agent on every PC**, one button:
+  * with a domain (a domain controller found on the network, and the admin account for fixes set): makes the agent
+    share and the startup Group Policy on that DC, then installs the agent now on the PCs that are on;
+  * with no domain: gives TITT-Setup-<customer>.cmd, one file for every PC at the site, valid 7 days. Double-click it
+    on a PC and click Yes: it gets the agent from the hub through the site box (the hub's certificate is checked),
+    installs it and puts the PC on the machine list. No admin account on the hub, no registry line, no add-machine.sh.
+  * New agents are approved by themselves.
+* The network scan recognises domain controllers (Kerberos and LDAP ports).
+
+## Hub 2.74.0 (17 Dec 2026)
+
+* Add a customer: **No site box** can now be picked, for small offices with no server (up to about 10 PCs). There is
+  nothing to paste: the customer's card has **Download a set-up file for a PC**. Each file is for one PC: run it on the
+  PC (it asks for admin) and it installs WireGuard, the PC's own VPN to the hub (address 10.99.1.x), and the agent,
+  downloaded from the hub over that VPN and checked against its SHA-256. The PC then appears on the customer's list and
+  the hub deletes its copy of the PC's key. Laptops keep reporting away from the office.
+* The hub's own Prometheus checks those PCs (one job, added once, reading http://127.0.0.1:8080/sd/direct). Fixes go
+  through the job channel straight to the hub, and new agents are approved by themselves.
+* Without a site box there are no router, switch, UPS or printer checks, no network map and no new-device alerts.
+* Fix: a hub with phones on Settings > Hub upkeep > Phones could fail to show Settings > Customers (phones.json was read
+  as a customer).
+
+## Hub 2.73.0 (17 Dec 2026)
+
+* Add a customer: **Windows services** can now be picked, for customers with a Windows server and no Proxmox or
+  Hyper-V. One admin PowerShell paste on the server installs WireGuard (the VPN to the hub), Prometheus, the internet,
+  router and SNMP checks, the job relay on port 8444 and the site helper, each as a "TITT Site - ..." Windows service.
+  Downloads are checked: WireGuard's and Python's installers must be signed by their makers, Prometheus and its
+  exporters must match their release checksums. Settings and logs are in C:\ProgramData\titt-site.
+* Such a customer is switched to fixes through the agents (Customer > Agents, job channel only), because a Windows site
+  box can't pass the hub's WinRM through to the PCs.
+* Site helper 1.1.0 runs on Windows too (JSON settings files, signature check without openssl, sc.exe restarts).
+
+## Hub 2.72.0 (17 Dec 2026)
+
+* Settings > Customers > **Add a customer** now only asks for the customer's name and where the site box goes:
+  **Proxmox** (a container), **Hyper-V** (a small Debian VM the hub makes), **Windows services** or **No site box**.
+  The last two are shown but come in the next hub updates. Short name, networks, router and admin account are
+  under "More options" and are found by the installer if left empty.
+* One paste per site. On a Proxmox host the line now also makes the read-only Proxmox token, installs the Proxmox
+  and host exporters, connects the hub's "update containers via the host" script, makes the monitoring container,
+  sets up the internet checks and installs the site helper. On Hyper-V the hub gives a PowerShell line (or a .ps1 to
+  download) that makes the VM and does the same inside it.
+* The Add a customer card shows each step as it happens (VPN, Prometheus, Proxmox, done), adds the site's networks
+  to the VPN by itself, and has **Make a new line** if a line expired (24 hours) or was lost.
+* Release bundles now carry the site kit, so the installer downloads it from the hub.
+
+## Hub 2.71.2 (17 Dec 2026)
+
+Fix: Customer > Agents > "Set it up on the online ones" (the job channel) only used WinRM, so it failed with "WinRM isn't
+switched on" on Windows VMs with WinRM off, the very machines it was meant to help.
+* Windows VMs on a Proxmox host the hub looks after now join the job channel through the host's QEMU guest agent: the
+  host runs the agent installer in the VM with the hub address, certificate pin, customer and enrolment token. Each one
+  appears on the card within a few minutes, waiting for approval unless auto-approve is on. Other machines still use WinRM.
+* Host script 7 (vm-agent takes the four job-channel values, each checked on the host). Hosts on script 6 update
+  themselves; older ones need the host script pasted once more.
+* The "WinRM is off" message is shorter, and says that a Proxmox VM goes through its host once that host is set up on the hub.
+* "Update all agents" now says why a machine with WinRM off wasn't matched to a Proxmox VM: for example, which running
+  Windows VMs don't report their computer name because the QEMU guest agent isn't installed or ticked in Options.
+* Customer > Agents > Job channel: the "set up a PC by hand" line now works from any folder, in PowerShell or a command
+  prompt. Before, it only worked from the agent folder and failed from C:\Windows\System32 ("TITT-Agent.ps1 does not exist").
+* Fix it > Turn on the firewall no longer refuses on a PC that is on the job channel because the hub's WinRM rule is
+  missing: the hub doesn't need WinRM there (the agent connects out to the hub). The monitoring 9182 rule is still checked.
+  If Remote Desktop is switched on at the PC, the fix also switches on Windows' own Remote Desktop firewall rules first,
+  so turning the firewall on doesn't cut off RDP, and says what it did.
+
+## Hub 2.71.1 / agent 1.9.1 (17 Dec 2026)
+
+Fix: Windows VMs on Proxmox were counted as physical PCs. Proxmox VMs report manufacturer "QEMU" and model "Standard PC
+(Q35 + ICH9, 2009)", which the agent's VM check (Virtual, VMware, KVM, Xen) didn't match, so they published
+monitoring_is_virtual 0 and were offered physical-only things such as CPU temperature and Wake-on-LAN set-up. The agent
+and the Wake-on-LAN fix now also recognise QEMU, Proxmox and Parallels. Each VM corrects itself when its agent updates.
+
+## Hub 2.71.0 (17 Dec 2026)
+
+Fix: "Update all agents" failed on Windows VMs and PCs with WinRM off, with "HTTPConnectionPool(host=..., port=5985):
+Max retries exceeded". At a workgroup like home most machines have WinRM off, and VMs the hub put the agent in through
+Proxmox never had it on.
+* Windows VMs on a Proxmox host the hub looks after are now updated through the host's QEMU guest agent, the same way
+  "Install the agent in Windows VMs" works, when their job-channel agent isn't online and WinRM doesn't answer. This
+  covers "Update all agents", the per-machine "Update the monitoring agent now" fix and the auto-update after a publish.
+  Progress is under the host's card ("Agent installs in VMs, last 24 hours").
+* Every WinRM action first checks port 5985 answers (3 seconds). If it doesn't, the message says so in plain words and
+  points to the job channel (Customer > Agents) or turning WinRM on, instead of the long connection error.
+* No agent change. The host script needs no new paste (VMs use the "vm-agent" request from script 4).
+
+## Hub 2.70.3 (17 Dec 2026)
+
+* Customer > Agents > Site setup: the "paste this once" command no longer ends with "(on 10.0.80.75)", which made
+  bash stop with "syntax error near unexpected token `on'" when the whole line was copied. The box to run it on
+  (the site's Prometheus box, not the Proxmox host) is now said above the copy box. For a site over WireGuard the
+  command uses the hub's VPN address 10.99.0.1 instead of "HUB-ADDRESS" when HUB_URL isn't set.
+
+## Hub 2.70.2 (17 Dec 2026)
+
+* Settings > Customers > Admin account for fixes: the Machine box now only suggests the machines of the customer
+  picked in the Customer list. Changing customer swaps the list, and clears a machine name that belongs to another customer.
+
+## Hub 2.70.1 (17 Dec 2026)
+
+Fix: the hub didn't start on Python 3.11 (Debian 12, and the Docker image) since 2.66.0. Two pages used
+f-string forms that only Python 3.12+ accepts. Releases are now also built without GitHub Actions
+(`tools/release.sh`, README "Building a release without GitHub Actions"), and its check compiles the hub with
+Python 3.11 when that is installed. No agent change.
+
+## Hub 2.70.0 (17 Dec 2026)
+
+Firewall exceptions from the hub, now that people at customers don't have local admin rights and can't answer
+Windows' "allow access" prompt or add a rule themselves. INSTALL-GUIDE Part AV. No agent change.
+
+* **Machine > Fix it > Firewall exceptions.** Allow a program (its full path), port(s) (TCP, UDP or both) or ping,
+  coming in or going out, from the PC's own network, only some addresses, or anywhere, on office/home networks, all
+  networks or the domain network only. Safe defaults: in, own network, office and home networks.
+* **Show this machine's firewall exceptions** reads the PC live: what the hub added (with Remove), **Programs Windows is
+  blocking** (the Block rules Windows leaves when someone without admin rights presses Cancel on the prompt, each
+  with an **Allow** button), and other exceptions made on the PC (shown only).
+* **Customer > All PCs > Firewall exceptions** adds one exception to every PC that's on (servers too if ticked) and
+  lists what the hub has added where, with **Remove from all**.
+* The hub only ever changes its own rules: they're in the Windows Firewall group "TITT exceptions (added from the
+  hub)", named "TITT: name". The same name again replaces it. Allowing a program also switches off (not deletes) the
+  prompt's Block rules for that program, because a Block rule beats any Allow rule.
+* Refuses Remote Desktop, file sharing, RPC, WinRM, SSH, Telnet, VNC and SQL Server ports from "anywhere", and anything
+  that isn't a clean name, full .exe path, port or IP address. Says so when a Group Policy makes Windows ignore
+  local rules (then the exception belongs in that policy).
+* Every add and remove is a normal hub fix: logged, emailed, run over the job channel or WinRM.
+* `step3/tests/test_firewall.py`; on the Windows CI runner it adds, lists and removes real firewall rules.
+
+## Hub 2.69.0 / agent 1.9.0 (16 Dec 2026)
+
+The hub sets up and repairs each site's Prometheus box itself, so fixes stop being commands to paste. INSTALL-GUIDE
+Part AU.
+
+* **Site helper.** A small program on each site's Prometheus box (`titt_site.py`, every 2 minutes) fetches "how this
+  site should be set up" from the hub, signed with the hub's key, and repairs what differs: the machine list, an empty
+  extra job, router uptime (snmp module `system`), the router ARP add-on, the Proxmox job for several hosts. Every
+  change is backed up, checked with promtool, reloaded and checked again a minute later; if anything stops answering,
+  every file is put back and the hub says why. It reports what it found to the hub and updates itself from the hub.
+* **Customer > Agents > Site setup** shows in sync / repaired itself / needs a look, what was changed and when, checks
+  that don't answer, and a **Fix site setup** button. Overview and the health test say when a site needs a look.
+* **The hub puts the helper on by itself** through the Proxmox host it already looks after (the host's hub script
+  finds the Prometheus container and installs it with `pct`). Where there's no Proxmox host, the card shows one line.
+* **One machine list.** Hand-written target files on the site (like home's `home-vms.yml`) are taken onto the hub's
+  list and moved to `/etc/prometheus/titt-adopted/` (kept, not deleted). The site reads the hub's list from a local
+  file, so it keeps working while the hub is away.
+* **The list can't silently empty again.** Machines only leave it on purpose (Stop checking, Uninstall agent, a
+  rename). Anything else that drops them (16 Dec at home) is undone by the hub, logged and emailed, and the site
+  keeps checking a machine that vanished from the list without a removal. The Site setup card also compares the
+  hub's database with its old settings file from before 2.57 and offers to put back anything lost there.
+  The site's list fetch no longer saves a whole stale copy of the settings (it could undo a change made at the same
+  moment).
+* **Renamed PCs and new addresses are followed.** When Windows reports a new computer name (agent 1.9.0), the hub
+  renames the machine on the list. When a machine stops answering, the hub looks for it at a new address: the
+  Proxmox VM's addresses, its network card in the router's ARP table, or the job channel. Every change is logged on
+  the Site setup card.
+* **Proxmox host script 6 updates itself.** Paste it once more (Customer > Containers and VMs shows it); after that
+  the hub sends newer versions itself, checked by checksum and `bash -n` before they replace the old one.
+* Agent 1.9.0: the nightly inventory reports the computer's own name (`monitoring_computer_info`).
+
+## Hub 2.68.0 (16 Dec 2026)
+
+Found by replaying the real hub's test snapshot.
+
+* **The hub now says when it stops checking a machine.** A switched-off machine still shows as down, but one that
+  drops off its site's list of machines to check used to vanish from Overview, Machines and every count without a
+  word. At home, every VM the hub had added (SQL-APP, OFFICE-PC1 and others) stopped being checked at 03:29 on 16 Dec and
+  nothing said so. Overview and Machines now list such machines (anything checked in the last 7 days that isn't
+  now), with why when the hub can tell: no longer on the hub's list, or on it but the site hasn't fetched the list
+  lately. Their machine page explains it instead of "isn't reporting", and the health test fails on it.
+  Machines whose agent you uninstalled, or that discovery ignores, aren't listed.
+* **An old extra scrape job no longer doubles a PC** in Installed programs, Power use and Documentation (at home,
+  "10.0.80.2" next to OWNER-DT). Those lists now use only the Windows agent's own job.
+
+## Hub 2.67.0 (16 Dec 2026)
+
+Diagnosing problems that are bigger than one PC: the network, an office, the phones. INSTALL-GUIDE Part AT.
+
+* **Incidents.** Alerts that start together at one office (three or more, on two or more machines) become one
+  incident: one email naming the likely cause, one push, one Zammad ticket, and a timeline page (alerts, internet / VPN
+  / phone-system tests, router WAN ports and restarts, switches, what TITT did, new and moved devices, error log lines).
+  Each new alert waits 60 seconds to be grouped (`INCIDENT_HOLD_S`, 0 = off); one that clears within it isn't emailed.
+* **Held-back alerts.** A machine behind something that is already down (the VPN to its office, its switch, its
+  Hyper-V or Proxmox host) doesn't get its own email; it's listed in the incident, and emailed later only if it's still
+  down once the parent is fixed.
+* **Network map** (Customer > Network): router, switches, every port with speed, errors and what's plugged in, from
+  the routers' ARP tables and the switches' forwarding and LLDP tables. Hints for 100 Mb/s cables, port errors,
+  ports that keep dropping and unmanaged switches. A PC's Health tab says where it's plugged in. New site kit:
+  `network/switches` (install-switches.sh, add-switch.sh). Alerts SwitchUnreachable, SwitchPortFlapping, SwitchPortErrors.
+* **Phone system checks:** `network/add-voip.sh` pings the phone system's server from each office; Overview shows delay,
+  jitter and loss, with alerts PhoneSystemUnreachable and PhoneCallQualityPoor. Phones are named on the network map.
+* **Test the network from this PC** (Machine > Health): Wi-Fi or cable, router, internet, path, MTU, DNS, domain
+  controllers and speed to the hub, in about a minute, with a plain-English verdict.
+
+Checked: the site map against the real snmp_exporter and Prometheus with two simulated switches (snmpsim); the network
+test through the real agent (PowerShell 7 here; Windows PowerShell 5.1 in the Windows CI); incidents through the real
+alert path; the new rules with promtool unit tests. Not checked: real switches, a real incident at BWL, real Wi-Fi.
+
+## Hub 2.66.0 / app 1.5.0 (16 Dec 2026)
+
+Testing with your real data, automatically.
+
+* **Settings > Hub health > Record a test snapshot.** Renders every page and the phone app's screens once (like the
+  health test: read-only, no customer machines contacted) and saves what the hub read from Prometheus,
+  Alertmanager and Loki into one file you can download. Tick "Anonymise" to swap customer, machine and user names
+  and IP addresses for made-up ones. No passwords, keys or settings are in it. The hub keeps the last 5.
+* **The demo hub replays a snapshot:** `SNAPSHOT=file python3 tools/guide-screenshots/rig.py` shows your real
+  machines, alerts and numbers, with times moved forward to now. A test (`step3/tests/test_snapshot.py`) checks a
+  replay draws the same pages and app answers as the original.
+* **The Android app is now tested in an emulator** (GitHub workflow `app-tour`): it signs in to the demo hub and to
+  every snapshot in `tools/guide-screenshots/snapshots/`, opens Today, Alerts, Machines, several machines and their
+  hub pages, More, Overview, Settings and each customer, in light and dark mode. It fails on a crash, a screen that
+  can't load, an alert count that differs from the hub, or a machine missing from the list. Screenshots of every
+  screen are kept with the run.
+* Snapshots stay in the private repository: `tools/public-check.sh` fails while one is there.
+
+## Hub 2.65.0 / agent 1.8.2 / app 1.4.1 (16 Dec 2026)
+
+A fresh review, partly on the real hub, and the four things it found that needed building.
+
+* **Proxmox and Linux hosts have a machine page.** They were only cards on Overview: not in Machines, not found by the
+  search, and their log lines only in Grafana. Now each has a Health tab (CPU, memory, swap, uptime and "restart
+  needed", updates waiting, temperature, every file system) and a Logs tab. Overview's host cards link to it.
+* **Fix it tab: "Suggested for this machine" first.** The fixes for its open alerts and the ones that apply to it are
+  at the top; every group (Disk, Services, Network...) is folded, with the names of its fixes on the fold, so the tab
+  is a short list instead of 30 fixes long (6,000 pixels on a phone). Links to a fix (#restart) open its group.
+* **Logs tab hides harmless Windows events** (DCOM 10016, .NET Runtime 1022, Firewall 2042, Kernel-EventTracing 2),
+  with a count and a "Show them" link. They're also left out of the AI's view, alert emails and "did the fix work?".
+* **NewServiceInstalled** no longer fires for services that Windows, Defender (MpKslDrv comes back with every
+  definition update, at night), Edge, Office, OneDrive, Google and Sophos reinstall on their own updates (agent 1.8.2).
+  The alert now names the service and its program.
+* **Phone tables** (hub 2.61.2, PR 60, which was never merged): tables show each row as a small card on phones
+  instead of squashing columns to one letter.
+
+Fixes:
+
+* **Today > What TITT did by itself** listed 36 lines of "Update the monitoring agent now" for one day. Two thirds of
+  them weren't updates at all but the hub's own check of the log afterwards. Now the same action on many machines in
+  the same 10 minutes is one line ("12 machines" with their names), and the hub's check of a fix only shows when the
+  fix didn't help ("didn't help"). The app's Today card shows the same lines and is called the same.
+* **"Did the fix work?"** called a fine agent update on RIVERSIDE-DT01 "failed" because unrelated Windows errors (.NET
+  Runtime 1022, DCOM 10016) carried on afterwards, and it added that to the Zammad ticket. It now only checks fixes that
+  repair something (restart a service, repair Windows Update, DNS, time, print queue, system files, drivers...), not
+  checks, set-ups, clean-ups, agent updates or clearing the event logs (which would always look like a success).
+* **Health test** failed "home: machines reporting, 0 of 1 Windows machines online" when that PC was switched off on
+  purpose. A machine marked "switched off on purpose" being off is now fine there, and the set-up checklist says
+  "switched off" next to it under Agents up to date.
+* **Today > What broke** now uses the same "since when" as Overview, the machine page and the app. A laptop alert that
+  Overview showed as "15m ago" (it came back after the laptop was off for hours) was counted under "older problems".
+* **Logs tab:** long Windows events (SceCli 1202 is 1,500 characters of help text) filled the screen. The first line
+  shows in full and the rest folds under "more".
+* **Disk space:** an Outlook mailbox cache not opened for 2 months says so ("Not opened for 85 days, so jsmith may not
+  use this PC any more"), for profiles where Windows doesn't say when they last signed in. The scan's Used and Free are
+  labelled "when scanned", as they differ from the live drive bar above.
+* **Container updates:** a just-started install isn't recorded as finished if Proxmox hasn't shown the job as running
+  yet (the host's own updates already waited for this).
+* Fix it: "Switch off the DellSupportAssistRemedationService.exe service" is now "Switch off the service that runs ...".
+* **Hardware wear** on Dell servers showed "0% worn" for each PERC RAID virtual disk. Windows can't see the drives behind
+  a RAID controller, so it now says "not visible: check them in iDRAC".
+* **Container updates:** a container install that failed because dpkg was killed (Google Chrome in flaresolverr on 14 Dec)
+  is now recognised as "ran out of memory", with the advice to give the container more memory for the update.
+* Customer > Agents > Job channel spelled BWLDC-2k25 as BWLDC-2K25.
+
+## Hub 2.64.0 / agent 1.8.1 (16 Dec 2026)
+
+**One disk verdict everywhere.** BWL-DT01's page said **healthy** while its Disk health check said **REPLACE THE
+DISK**. The check had its own rules: 20 "I/O retried" events (disk event 153) in 30 days meant "replace", even with
+the disk healthy, SMART OK, 0% wear and no errors for three weeks. Event 153 means Windows retried a read or write and
+it then worked, so nothing was lost. Now the check, the Health tab and the alerts use the same rules
+(`disk_health.verdict`), and a test checks they agree.
+
+* **Replace the disk** (critical alert): Windows says the disk isn't healthy, SMART predicts failure, uncorrectable
+  read/write errors, 90%+ worn, any bad block (event 7) in 30 days, or 20+ controller/paging errors (events 11/51) in 30
+  days. New alerts **DiskBadBlocks**, **DiskIOErrors**, **DiskUncorrectedErrors**. **SSDWornOut** is now critical.
+* **Repair the file system** (warning): NTFS errors in the last 7 days, or the check's volume scan finds errors. New
+  alert **FileSystemErrors**.
+* **Keep an eye on it** (warning): retries or errors (events 11/51/153) in the last 7 days, 75%+ worn, or a disk at
+  70C or more (was 60C, which is normal for an NVMe SSD under load). New alerts **DiskIORetries**, **SSDWearHigh**,
+  **DiskRunsHot**. They clear after 7 quiet days.
+* **Healthy**: older retries are shown as a note ("44 retries, last 23 Nov, none in the last 7 days"), not a verdict.
+* **Health tab > Disk health** card shows the verdict, worded like the check, whenever there's something to say.
+* **Suggests updating the storage driver** whenever the disk logged retries or errors in 30 days, even when the verdict
+  is healthy. Retries like these usually come from the storage driver (Intel RST/VMD on RAID-mode PCs) or the disk's
+  firmware. The check names the driver, its maker, version and date, and the Disk health card has an **Update driver**
+  button for it (the existing fix: finds a newer driver for that exact device on Microsoft Update). Where the driver is
+  Windows' own (stornvme/storahci), it says to update the disk's firmware with the PC maker's tool instead.
+* **Disk health check** output: the hub writes the verdict from the facts the script collects, then "Worth knowing",
+  "What to do" and the details as before. It now reads disk events even where an Intel RST provider isn't installed.
+* **Agent 1.8.1**: Write-Events sends disk event counts per event ID for 30 and 7 days, and NTFS errors for 7 days, and the
+  storage controller's driver (name, file, maker, version, date) when the disk has logged retries or errors.
+  Until a machine has 1.8.1, the old **DiskOrFilesystemErrors** alert still covers it, now as a warning.
+
 ## Hub 2.63.0 / TITT for Android 1.4.0 (16 Dec 2026)
 
 **The phone and TV app catch up with hub 2.57 to 2.62.**

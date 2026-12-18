@@ -208,6 +208,20 @@ def overview(msg="", sel=""):
     h = [notice(msg), "<h1>Overview</h1>",
          f"<p class=sub>Live status of every monitored machine. Updated {datetime.now(UK):%H:%M}, refreshes every minute.</p>",
          hub_problems()]
+    try:
+        import stopped      # hub 2.68.0: machines that dropped off their site's list don't vanish without a word
+        h.append(stopped.card(sel or None, cust_label))
+    except Exception:
+        logging.exception("stopped-checking card failed")
+    try:
+        import site_setup      # hub 2.69.0: a site whose Prometheus box the hub can't keep set up
+        for c in ([sel] if sel else custs):
+            line = site_setup.overview_line(c)
+            if line:
+                h.append(f"<div class='notice err'><b>{esc(cust_label(c))}: site setup needs a look.</b> {esc(line)} "
+                         f"<a href='/customer?tab=agents&c={quote(c)}#site-setup'>Open Site setup</a></div>")
+    except Exception:
+        logging.exception("site setup line failed")
     if len(custs) > 1:
         h.append("<div class=stabs>" + "".join(tb) + "</div>")
     h += ["<div class=kpis>",
@@ -242,7 +256,8 @@ def overview(msg="", sel=""):
             down = cs["total"] - cs["online"] - cs["off"]      # switched off on purpose isn't a problem
             t = "bad" if cs["crit"] or down else "warn" if cs["alerts"] or cs["reboot"] else ""
             word = "problem" if t == "bad" else "check" if t else "healthy"
-            rows = [f"<div class=nrow><span class=l>Machines</span><span class=v>{cs['online']} of {cs['total']} online{f", {cs['off']} switched off" if cs['off'] else ""}</span></div>",
+            off_txt = f", {cs['off']} switched off" if cs['off'] else ""   # not nested in the f-string below (Python 3.11)
+            rows = [f"<div class=nrow><span class=l>Machines</span><span class=v>{cs['online']} of {cs['total']} online{off_txt}</span></div>",
                     f"<div class=nrow><span class=l>Alerts</span><span class=v>"
                     + (f"<span class='badge {'bad' if cs['crit'] else 'warn'}'>{len(cs['alerts'])}</span>" if cs["alerts"] else "none") + "</span></div>",
                     f"<div class=nrow><span class=l>Updates waiting</span><span class=v>{cs['upd'] or 'none'}</span></div>",
@@ -278,6 +293,7 @@ def overview(msg="", sel=""):
 
 def network_cards(cust, sev):
     """Overview cards per office: internet tests, VPN, and the DrayTek router (blackbox + snmp exporters)."""
+    from urllib.parse import quote
     try:
         from common import network_snapshot
         n = network_snapshot(cust)
@@ -320,6 +336,20 @@ def network_cards(cust, sev):
             if dm:
                 tags.append(f"<span class='badge warn' title='Minutes the {label.lower()} tests failed in the last 7 days'>"
                             f"{label.split()[0]} down {dm} min this week</span>")
+        for ph in d.get("phones", []):     # hub 2.67.0: the phone system's server (network/add-voip.sh)
+            if not ph["working"]:
+                rows.append(row(f"Phones ({ph['name']})", "not answering", "bad"))
+                worst = "bad"
+                continue
+            jit, pl = ph.get("jitter_ms_last_15m") or 0, ph.get("packet_loss_pct_last_hour", 0)
+            tone = "warn" if jit > 30 or pl > 2 else "ok"
+            worst = worst or ("warn" if tone == "warn" else "")
+            rows.append(row(f"Phones ({ph['name']})", (f"{ph['ping_ms_last_15m']:.0f} ms" if ph.get("ping_ms_last_15m") is not None else "working")
+                            + f", jitter {jit:.0f} ms" + (f", {pl:.0f}% loss" if pl >= 0.5 else ""), tone))
+        for sw in n.get("switches", []):
+            if sw["site"] == site and not sw["answering"]:
+                rows.append(row(f"Switch {sw['name']}", "not answering", "bad"))
+                worst = "bad"
         for r in n["routers"]:
             if (r["site"] or "main") != site:
                 continue
@@ -348,6 +378,7 @@ def network_cards(cust, sev):
                 links.append(f"<a href='{esc(r['ui'])}' target=_blank rel=noopener>Open {esc(r['name'])}</a>")
             if sev.get((cust, r["name"])) and not worst:
                 worst = sev[(cust, r["name"])]
+        links.append(f"<a href='/customer?c={quote(cust)}&tab=network'>Network map</a>")
         title = ("Main office" if site == "main" else "Home" if site == "home"
                  else site.replace("-", " ").title() + " office")
         nprob += bool(worst)
@@ -404,6 +435,7 @@ def ups_card(cust, row):
 
 def linux_cards(cust, sev):
     """Overview cards for Linux / Proxmox hosts (node_exporter, job "linux")."""
+    from urllib.parse import quote
     try:
         rows = prom(f'up{{job="linux",customer="{cust}"}}')
     except Exception:
@@ -455,7 +487,7 @@ def linux_cards(cust, sev):
             tags.append("<span class='badge warn' title='Usually a new kernel. Restarting stops its containers and VMs.'>restart needed</span>")
         if boot.get(key) is not None and not down:
             tags.append(f"<span class=badge>up {boot[key]:.0f}d</span>")
-        if not down:   # hub 2.55.0: mark it before it's ever off (Linux machines have no machine page)
+        if not down:   # hub 2.55.0: mark it before it's ever off
             try:
                 tags.append(expected_off.toggle(key[0], key[1], CSRF, "overview"))
             except Exception:
@@ -463,7 +495,7 @@ def linux_cards(cust, sev):
         nprob += bool(t)
         ui = l.get("ui", "")
         link = f"<a href='{esc(ui)}' target=_blank rel=noopener>Open Proxmox</a>" if ui.startswith("https://") else ""
-        h.append(f"<div class='m {t}'><div class=t><b>{esc(name)}</b>"
+        h.append(f"<div class='m {t}'><div class=t><a href='/machine?m={quote(key[0] + '|' + name)}'>{esc(name)}</a>"
                  + (f"<span class='badge mute'>off</span></div>" if off_ok else
                     f"<span class='badge {'bad' if down else t or 'ok'}'>{'down' if down else 'critical' if t == 'bad' else 'alert' if t else 'healthy'}</span></div>")
                  + _meter("CPU", None if down else cpu.get(key), *T_CPU)
@@ -503,6 +535,57 @@ def _pve_addr(cust, host):
         return ""
 
 
+def pve_host_names(cust):
+    """Proxmox host (pve job instance) -> the name its card shows under "Proxmox and Linux hosts" (hub 2.78.6).
+    The two jobs are named separately (e.g. "pve-192.168.60.20" and "BWL-PROXMOX"), so match them by the host's
+    address (the linux target's "Open Proxmox" ui link), then by Proxmox node name vs Linux hostname, then
+    one-to-one when the customer has just one of each. Unmatched hosts keep their own name."""
+    import ipaddress
+    cs = cust.replace('"', '')
+    pve = sorted({l.get("instance", "") for l, _ in _safe_prom(f'up{{customer="{cs}",job="pve"}}')} - {""})
+    if not pve:
+        return {}
+    lin = [l for l, _ in _safe_prom(f'up{{customer="{cs}",job="linux"}}')]
+    hosts = lin
+    pvehosts = [l for l in lin if l.get("role") == "proxmox-host"]
+    if not hosts:
+        return {}
+    def addr(s):
+        s = s.rsplit(":", 1)[0] if s.count(":") == 1 else s
+        for cand in (s, s[4:] if s.lower().startswith("pve-") else ""):
+            try:
+                return str(ipaddress.ip_address(cand.strip("[]")))
+            except ValueError:
+                pass
+        return ""
+    by_addr = {}
+    for l in hosts:
+        m = re.match(r"https?://\[?([^/\]]+?)\]?(:\d+)?(/|$)", l.get("ui", ""))
+        for a in (addr(m.group(1)) if m else "", addr(l.get("instance", ""))):
+            if a:
+                by_addr.setdefault(a, l.get("instance", ""))
+    nodes = {}      # pve instance -> its Proxmox node names
+    for l, _ in _safe_prom(f'pve_node_info{{customer="{cs}",job="pve"}}'):
+        nodes.setdefault(l.get("instance", ""), set()).add(l.get("name", "").lower())
+    by_node = {}
+    for l, _ in _safe_prom(f'node_uname_info{{customer="{cs}",job="linux"}}'):
+        n = l.get("nodename", "").split(".")[0].lower()
+        if n and any(h.get("instance") == l.get("instance") for h in hosts):
+            by_node.setdefault(n, l.get("instance", ""))
+    out = {}
+    for p in pve:
+        a = addr(p)
+        name = by_addr.get(a) if a else None
+        if not name:
+            hit = {by_node[n] for n in nodes.get(p, ()) if n in by_node}
+            name = hit.pop() if len(hit) == 1 else None
+        if not name and len(pve) == 1 and len(pvehosts) == 1:     # only a host the kit marked as Proxmox
+            name = pvehosts[0].get("instance", "")
+        if name and name != p:
+            out[p] = name
+    return out
+
+
 def pve_guests_cards(cust):
     """Every Proxmox container and VM per host: memory against its limit, disk, CPU, stopped (hub 2.16.0)."""
     from urllib.parse import quote
@@ -532,7 +615,8 @@ def pve_guests_cards(cust):
     # Windows machines with the agent at this customer, by computer name (hub 2.51.0: Windows VMs without one)
     winpcs = {l.get("instance", "").split(":")[0].upper(): l.get("instance", "")
               for l, _ in _safe_prom(f'up{{customer="{cust.replace(chr(34), "")}",job="windows"}}')}
-    out = [_pve_host_off_card(cust, h) for h in gone]
+    shown = pve_host_names(cust)     # hub 2.78.6: same name as the host's card above
+    out = [_pve_host_off_card(cust, h, shown.get(h, h)) for h in gone]
     for host in sorted(hosts):
         upd = PU is not None and PU.host_conf(cust, host) is not None
         ures = PU.results(cust, host).get("cts", {}) if upd else {}
@@ -586,10 +670,10 @@ def pve_guests_cards(cust):
             ucell = ""
             if upd:
                 try:
-                    ucell = f"<td>{PU.cell(cust, host, num, running, l.get('type') == 'qemu', CSRF)}</td>"
+                    ucell = f"<td data-l=Updates>{PU.cell(cust, host, num, running, l.get('type') == 'qemu', CSRF)}</td>"
                 except Exception:
                     logging.exception("container updates cell failed")
-                    ucell = "<td>-</td>"
+                    ucell = "<td data-l=Updates>-</td>"
             wv = winvm(l)
             extra = ""
             if wv:
@@ -612,8 +696,8 @@ def pve_guests_cards(cust):
             except Exception:
                 logging.exception("guest switched-off toggle failed")
             return (f"<tr><td><b>{esc(l.get('name', ''))}</b> <span class=muted>{kind} {esc(num)}</span>{extra}</td><td>{st}</td>"
-                    f"<td>{mem}</td><td>{disk}</td><td>{cpus}</td>{ucell}</tr>")
-        head = "<tr><th>Name</th><th>Status</th><th>Memory (of its limit)</th><th>Disk</th><th>CPU</th>" + ("<th>Updates</th>" if upd else "") + "</tr>"
+                    f"<td data-l=Memory>{mem}</td><td data-l=Disk>{disk}</td><td data-l=CPU>{cpus}</td>{ucell}</tr>")
+        head = "<tr class=h><th>Name</th><th>Status</th><th>Memory (of its limit)</th><th>Disk</th><th>CPU</th>" + ("<th>Updates</th>" if upd else "") + "</tr>"
         nupd = sum(1 for r in rows if r[6])
         first = rows[:max(len([r for r in rows if r[0] or r[6]]), 8)]
         rest = rows[len(first):]
@@ -646,11 +730,11 @@ def pve_guests_cards(cust):
         foot += _pve_host_off_form(cust, host)
         nrun = sum(1 for r in rows if r[1])
         gid = "fold-" + re.sub(r"[^a-z0-9]+", "-", f"{cust} guests {host}".lower()).strip("-")
-        out.append(f"<details class='card fold' id='{gid}'{' open data-p=1' if nprob else ''}><summary><h2 style='display:inline'>Containers and VMs on {esc(host)}</h2> {badge}</summary>"
+        out.append(f"<details class='card fold' id='{gid}'{' open data-p=1' if nprob else ''}><summary><h2 style='display:inline'>Containers and VMs on {esc(shown.get(host, host))}</h2> {badge}</summary>"
                    f"<p class=muted style='margin-top:0'>{nrun} running of {len(rows)}. Busiest first. Memory is measured against each one's own limit; "
                    f"over 90% for half an hour sends an alert.</p>"
-                   f"<table>{head}{''.join(tr(r) for r in first)}</table>"
-                   + (f"<details><summary>{len(rest)} more</summary><table>{head}{''.join(tr(r) for r in rest)}</table></details>" if rest else "")
+                   f"<table class=stack>{head}{''.join(tr(r) for r in first)}</table>"
+                   + (f"<details><summary>{len(rest)} more</summary><table class=stack>{head}{''.join(tr(r) for r in rest)}</table></details>" if rest else "")
                    + foot + "</details>")
     return "".join(out)
 
@@ -681,7 +765,7 @@ def _pve_host_off_form(cust, host):
             "<button>Mark the host as switched off on purpose</button></form></details>")
 
 
-def _pve_host_off_card(cust, host):
+def _pve_host_off_card(cust, host, shown=None):
     """A Proxmox host that isn't answering: grey if it's switched off on purpose, red if not."""
     marked = expected_off.get(cust, host, own_only=True)
     if marked:
@@ -694,7 +778,7 @@ def _pve_host_off_card(cust, host):
                "on purpose, mark it below so it and its containers and VMs don't alert while it's off.")
         open_ = " open data-p=1"
     gid = "fold-" + re.sub(r"[^a-z0-9]+", "-", f"{cust} guests {host}".lower()).strip("-")
-    return (f"<details class='card fold' id='{gid}'{open_}><summary><h2 style='display:inline'>Containers and VMs on {esc(host)}</h2> "
+    return (f"<details class='card fold' id='{gid}'{open_}><summary><h2 style='display:inline'>Containers and VMs on {esc(shown or host)}</h2> "
             f"{badge}</summary><p class=muted style='margin-top:0'>{txt}</p>{_pve_host_off_form(cust, host)}</details>")
 
 
@@ -704,7 +788,11 @@ def alert_links(labels):
     out = []
     try:
         fx = fixes.for_alert(labels)
-        if fx:
+        done = fixes.recently_fixed(labels) if fx else None
+        if done is not None:      # hub 2.78.4: don't offer the same fix again while the machine's next report is due
+            out.append(f"<span class=muted title='The alert clears once the machine reports again (a few minutes)'>"
+                       f"Fixed {'just now' if done < 1 else f'{done} min ago'}: waiting for the next report</span>")
+        elif fx:
             out.append(f"<a href='{esc(fx[3].replace(fixes.HUB_URL, ''))}'>Fix: {esc(fx[2])}</a>")
         for t, link in fixes.alert_extras(labels):
             out.append(f"<a href='{esc(link.replace(fixes.HUB_URL, ''))}'>{esc(t)}</a>")

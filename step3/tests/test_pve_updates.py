@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", "app")
@@ -18,6 +19,9 @@ os.makedirs(os.environ["STATE_DIR"])
 sys.path.insert(0, APP)
 
 import pve_updates as PU  # noqa: E402
+# the pages start a background poll (poll_async) when a job is running; this test calls poll() itself, in order,
+# so a second poll in another thread would race it (it made checks fail now and then in CI)
+PU.poll_async = lambda *a, **k: None
 import api_page  # noqa: E402
 
 fails = []
@@ -194,6 +198,12 @@ check(host.jobs[-1] == ["host"], "queued host install starts after the container
 host.done.add("host"); PU.poll(CUST, HOST)
 
 # restart warning, never a restart; removal of Proxmox packages refused
+# the page above may have started a background poll (poll_async); let it finish so its re-check can't overwrite
+# the host result set below
+for _ in range(100):
+    if not PU.checking(CUST, HOST):
+        break
+    time.sleep(0.05)
 PU._edit_results(PU.hkey(CUST, HOST), lambda x: x.update(host=dict(h2, at=1)))
 foot = PU.footer(CUST, HOST, "", "tok")
 check("restart needed" in foot and "never restarts" in foot, "restart needed shown, and that the hub never restarts")

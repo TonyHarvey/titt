@@ -13,6 +13,7 @@ import safefile
 import store
 import logging
 import os
+import re
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -27,7 +28,7 @@ AUTO_USERS = {"auto-heal", "patch-night", "automatic", "hub", "watchers", "sched
 AUTO_ACTION_NAMES = {
     "patch-night": "Patch night", "agent-publish": "Put the new agent on the file share", "fix": "Ran a fix",
     "ad-disable-users": "Disabled stale AD users", "ad-disable-computers": "Disabled stale AD computers",
-    "ad-delete-computers": "Deleted old AD computers", "restart": "Restart", "firmware": "Firmware update", "wake": "Woke a machine",
+    "ad-delete-computers": "Deleted old AD computers", "restart": "Restart", "firmware": "Firmware update", "wake": "Woke a machine", "health-test": "Health test",
 }
 WINDOWS = {"night": "Since 6pm yesterday", "24": "Last 24 hours", "72": "Last 3 days"}
 
@@ -147,8 +148,9 @@ def gather(key="night", active=None, now_ts=None):
         if k[2] in ("Watchdog", "InfoInhibitor"):
             continue
         began_before = h["first"] <= start + step       # was already firing when the window started
-        if not began_before and k in since_by_key:      # or it was, by the hub's alert history (a gap in ALERTS at the
-            began_before = since_by_key[k] <= start     # start, e.g. a Prometheus restart, made it look new)
+        if k in since_by_key:      # an open alert: when its problem began, by the same episode rule Overview, the machine
+            began_before = since_by_key[k] <= start     # page and the app use for "since when" (a gap in ALERTS at the
+            # start, e.g. a Prometheus restart, made it look new; a laptop that was off for hours starts a new episode)
         if k in open_keys:
             state = "open"
         elif k[:3] in fixed_by_hub:
@@ -194,7 +196,7 @@ def gather(key="night", active=None, now_ts=None):
         if e.get("stage") not in (None, "done", "requested", "ok", "failed", "error"):
             continue
         auto.append(e)
-    d["auto_actions"] = auto[-40:]
+    d["auto_actions"] = group_actions(auto)
 
     # --- patch nights that ran in the window
     pn = []
@@ -209,9 +211,72 @@ def gather(key="night", active=None, now_ts=None):
         log.exception("patch night read failed")
     d["patch_nights"] = pn
 
+    try:      # hub 2.67.1: incidents (several alerts at one office at once) in the window
+        import incidents
+        d["incidents"] = [{"id": i["id"], "customer": i["customer"], "site": incidents.site_title(i["site"]),
+                           "start": i["start"], "end": i.get("end"), "alerts": len(i["members"]),
+                           "cause": incidents.cause_text(i)}
+                          for i in incidents.recent(days=8) if i["start"] >= start or not i.get("end")]
+    except Exception:
+        log.exception("incidents read failed")
+        d["incidents"] = []
     d["needs"] = needs_you(active, runs, pn)
     d["fresh_hidden"] = {m: len(v) for m, v in hidden.items()}
     return d
+
+
+def group_actions(auto):
+    """What the hub did by itself, as lines for Today (web and app). Hub 2.64.1: the same action with the same outcome on
+    many machines within 10 minutes is one line ("12 machines"), and the hub's own check of a fix's log afterwards
+    (fix-check) only shows when the fix didn't help. Each line: action, title, word, bad (True/False/None for a warning),
+    who, detail, machines, customer, stage, result, _t."""
+    groups = {}
+    for e in auto:
+        act = e.get("action", "")
+        if act == "patch-night":
+            continue                                    # listed from the patch night runs
+        if act == "fix-check" and e.get("stage") not in ("failed", "error"):
+            continue
+        title = AUTO_ACTION_NAMES.get(act, act)
+        if e.get("fix"):
+            try:
+                import fixes
+                from web_core import AUTOHEAL_TITLES
+                ft = fixes.FIXES.get(e["fix"], (e["fix"],))[0]
+                title = AUTOHEAL_TITLES.get(e["fix"]) or re.sub(r"\s*'?\{\w+\}'?", "", ft).strip() or e["fix"]
+            except Exception:
+                title = e["fix"]
+        if act == "fix-check":
+            title = f"Check after '{title}'"
+        bad = e.get("stage") in ("failed", "error")
+        word = "didn't help" if bad and act == "fix-check" else "failed" if bad else "done"
+        if act == "health-test":
+            nf = e.get("failed") if "failed" in e else int((re.search(r"(\d+) failed", str(e.get("result", ""))) or [0, 0])[1])
+            nw = e.get("warned") if "warned" in e else int((re.search(r"(\d+) warnings", str(e.get("result", ""))) or [0, 0])[1])
+            bad = bool(nf)
+            word = f"{nf} not working" if nf else f"{nw} warning{'s' if nw != 1 else ''}" if nw else "all OK"
+            if nw and not nf:
+                bad = None
+        detail = str(e.get("result") or e.get("step") or "")[:160]
+        key = (e.get("customer", ""), act, title, word, "" if e.get("machine") else detail, int(e["_t"] // 600))
+        g = groups.get(key)
+        if not g:
+            g = groups[key] = {"action": act, "title": title, "word": word, "bad": bad, "customer": e.get("customer", ""),
+                               "stage": e.get("stage"), "result": detail, "_t": e["_t"], "machines": [], "details": []}
+        g["_t"] = max(g["_t"], e["_t"])
+        if e.get("machine") and e["machine"] not in g["machines"]:
+            g["machines"].append(e["machine"])
+        if detail and detail not in g["details"]:
+            g["details"].append(detail)
+    out = []
+    for g in groups.values():
+        ms = g["machines"]
+        g["who"] = (f"{len(ms)} machines" if len(ms) > 1 else ms[0] if ms else "Hub")
+        g["machine"] = ", ".join(ms[:12]) + (f" and {len(ms) - 12} more" if len(ms) > 12 else "") if len(ms) > 1 else (ms[0] if ms else "")
+        g["detail"] = (g["machine"] + ". " if len(ms) > 1 else "") + " / ".join(g.pop("details")[:2])
+        out.append(g)
+    out.sort(key=lambda g: g["_t"])
+    return out[-40:]
 
 
 def needs_you(active, autofixes, patch_nights):
@@ -278,6 +343,25 @@ def needs_you(active, autofixes, patch_nights):
         link = f"/machine?m={quote(cust + '|' + inst)}" if inst and inst != cust else f"/?c={quote(cust)}"
         items.append({"score": score, "kind": "alert", "title": title, "why": why, "link": link, "label": "Open",
                       "customer": cust, "labels": l, "severity": "critical" if crit else "warning", "since": began})
+
+    # hub 2.67.1: an open incident is ONE thing that needs you, not one item per machine in it
+    try:
+        import incidents
+        for inc in incidents.recent(days=2):
+            if inc.get("end") or not inc.get("emailed"):
+                continue
+            live = [m for m in inc["members"] if m.get("end") is None]
+            hosts = {(inc["customer"], incidents._host(m.get("instance")) or m.get("alertname")) for m in live}
+            items[:] = [x for x in items if not (x.get("kind") == "alert" and
+                                                 (x.get("customer"), _host((x.get("labels") or {}).get("instance"))
+                                                  or (x.get("labels") or {}).get("alertname")) in hosts)]
+            items.append({"score": 99, "kind": "incident", "customer": inc["customer"],
+                          "title": f"Incident at {incidents.site_title(inc['site'])}: {len(live)} problem{'s' if len(live) != 1 else ''} at once",
+                          "why": f"Likely cause: {incidents.cause_text(inc)}. Fix that first; the rest are probably behind it.",
+                          "link": f"/incident?id={quote(inc['id'])}", "label": "Open the timeline",
+                          "since": datetime.fromtimestamp(inc["start"], UK).isoformat()})
+    except Exception:
+        log.exception("incidents read failed")
 
     # automatic fixes that didn't work
     for r in autofixes:

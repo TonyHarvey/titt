@@ -1,4 +1,7 @@
-# Step 2: Central monitoring hub
+# Step 2: Central monitoring hub (the original design, 11 Dec 2026)
+
+> Kept for reference. The hub installer (`step3/hub-install.sh`) and **Settings > Customers > Add a customer** now do
+> everything on this page. See the [README](../README.md) and INSTALL-GUIDE Parts AC and AW.
 
 ## How it fits together
 

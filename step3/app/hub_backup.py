@@ -1,5 +1,5 @@
 """Nightly backup of the hub's own settings and state (hub 2.14.0). Runs as root (hub-backup.timer, 02:30,
-or "Back up now" on Settings > Hub, which drops a trigger file watched by hub-backup.path).
+or "Back up now" on Settings > Hub upkeep, which drops a trigger file watched by hub-backup.path).
 
 What's saved: /etc/alert-assistant (config, secrets), /var/lib/alert-assistant (state: RustDesk/WireGuard settings,
 fix history, AD clean-up key backups...), Prometheus and Alertmanager config (not the metric data), WireGuard

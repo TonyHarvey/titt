@@ -11,14 +11,19 @@ worked out from what the hub can see, with a link to each step:
 
 1. **Install the hub:** Part AC (Proxmox container, a VM, a Raspberry Pi or Docker). The installer asks for the admin
    password, the alert email account and an AI key.
-2. **Sign-in and two-step codes:** Part AD. **Backups, phone alerts and HTTPS:** Part R. **The phone app:** Part AI.
-3. **Add a customer:** Part Y (makes the site box and the WireGuard link) or, for machines on the hub's own network,
-   Part T (home).
-4. **Get the agent on the PCs:** Part W (the hub finds unmonitored PCs and deploys the agent), with Part C for doing one
-   by hand.
-5. **Admin accounts so fixes and updates can run:** Part AK (one per customer, or one per PC at a workgroup).
-6. Optional, per customer: patch nights (Part E), network and router monitoring (Part M), server hardware (Part U),
-   Proxmox containers (Parts T and AL), Microsoft 365, Sophos and the UPS (Part S).
+2. **Sign-in and two-step codes:** Part AD. **Backups, phone alerts and HTTPS:** Part R. **Off-hub safety** (outside
+   watch and a backup copy on another machine): Settings > Hub upkeep, see hub 2.57.0 in the CHANGELOG.
+   **The phone app:** Part AI.
+3. **Add a customer with one paste:** Part AW (Proxmox, Hyper-V, Windows services, Docker on a NAS, or no site box).
+   It replaces Parts Y, T and the separate internet set-up for new sites.
+4. **Get the agent on the PCs:** Part AW steps 5 and 6 (**Put the agent on every PC**, then **Extras** for iDRAC/iLO,
+   switches and the phone system). Part W (discovery) finds any PCs that were missed; Part C is for doing one by hand.
+5. **How the hub runs fixes:** the job channel, Part AP. New agents join it by themselves, so no admin passwords are
+   needed. Only for customers that still use WinRM: admin accounts, Part AK.
+6. The site helper (Part AU) keeps each site box set up by itself. Customer > Agents > Getting this site ready and
+   Site setup show if anything needs a look.
+7. Optional: patch nights (Part E), Proxmox container and host updates (Part AL), Microsoft 365, Sophos and the UPS
+   (Part S), Zammad tickets (Part AN), logs and dashboards with Grafana and Loki (Part AS), firewall exceptions (Part AV).
 
 Everything after this is the full history: what each version added and how to switch it on.
 
@@ -26,9 +31,8 @@ Everything after this is the full history: what each version added and how to sw
 
 Do the parts in order. Commands are copy-paste; replace anything in CAPITALS.
 
-Files (download from the thread to your PC's Downloads folder):
-* `step3-alert-assistant.tar.gz` → for the hub
-* `step4-agent-windows.zip` → for the Windows machines
+(The parts from here to Part AB were written for the first site in December 2026. File names such as
+`step3-alert-assistant.tar.gz` are now the release files `hub-X.Y.Z.tar.gz` and `agent-X.Y.Z.zip`.)
 
 ---------------------------------------------------------------------------------
 ## Part A: Hub (10.0.80.115)
@@ -1181,6 +1185,8 @@ guest's name; one that matches neither is still covered for the "stopped" alerts
    shows the `add-machine.sh` line to run once on the site's Prometheus.
 
 The Fix it buttons on these VMs still need WinRM and an admin account (Part AK). Monitoring doesn't.
+Agent updates don't (hub 2.71.0): when a VM's job-channel agent isn't online and WinRM doesn't answer, **Update all
+agents** and **Update the monitoring agent now** go through the host the same way. The result shows under the host's card.
 Security: with script 4, the hub's key on the host can also install the agent from a GitHub download inside a Windows
 VM. The host script checks every value it's given, and the PowerShell it runs is fixed in the script.
 
@@ -1392,3 +1398,204 @@ lines older than 6 days are refused. The self-check emails you if Loki or Grafan
 on the card upgrades both. **Turn off** stops them and keeps the logs. **Turn off and delete the logs** also deletes
 them. Files: settings in `/etc/hub-logs` (rewritten by the hub), data in `/var/lib/hub-logs` (Docker:
 `/opt/alert-assistant/logs-data`). Logs aren't in the nightly hub backup.
+
+---------------------------------------------------------------------------------
+
+## Part AT: Site incidents, the network map and "Test the network from this PC" (hub 2.67.0)
+
+Three things that work together when the problem is the network rather than one PC.
+
+**1. Incidents (nothing to set up).** When a switch, the VPN to a branch office or a host goes down, every PC, phone and
+server behind it used to alert at once. Now:
+
+* every new alert waits **60 seconds** to see what else starts with it. Three or more different problems on at least two
+  machines at the same office become **one incident**: one email that names the likely cause (internet, VPN, switch,
+  host... before the machines behind it), lists every alert, and shows the timeline. One push and one Zammad ticket
+  (hub 2.67.1: the ticket lists every alert and links the timeline; alerts that join are added as a note, and it closes
+  when the incident is over). Fewer than that are emailed one by one, as before. An alert that clears within the minute
+  is never emailed. Alerts waiting their minute are saved, so a hub restart doesn't lose them.
+* hub 2.67.1: a server the **hub itself is restarting** (a patch night, an update job that restarts after installing,
+  or the Restart button) doesn't alert while it's down. If it isn't back 45 minutes later, you get the usual email,
+  saying so.
+* alerts for machines **behind something already down** are **held back**: a Riverside PC while the VPN to Riverside is down,
+  a PC on a switch that isn't answering, a VM whose Hyper-V or Proxmox host is down. They are listed in the incident. If
+  one is still down after its parent is fixed, it gets its own email then, saying so.
+* more alerts at the office during the incident join it and come in one "N more alerts joined" email 5 minutes later;
+  when everything has cleared, one "incident over" email.
+* **Customer > Network** lists the last 30 days' incidents; each has a page with the timeline: alerts, the office's
+  internet / VPN / phone-system tests going down and up, router WAN ports and restarts, switches, what TITT did (fixes,
+  restarts, update jobs, patch nights), new devices and devices that moved switch port, and the machines' own error
+  log lines around the start (when Logs are on, Part AS).
+
+To switch the 60-second wait off: `INCIDENT_HOLD_S=0` in `/etc/alert-assistant/config.env`, then
+`systemctl restart monitoring-hub`. Held-back alerts still work.
+
+**2. Managed switches: the network map.** Customer > Network shows each office: the router, each managed switch, every
+port (up/down, speed, errors) and what is plugged into it (PCs by name, phones, printers, access points), worked out
+from the routers' address tables (Part S, `snmp_arp`) and the switches' own tables (which address is on which port,
+LLDP neighbours). Ports running at 100 Mb/s with a PC on them, ports with errors and ports that keep dropping are
+flagged with what to do. A PC's Health tab says where it is plugged in. Devices on Wi-Fi or unmanaged switches are listed
+separately. Without managed switches the map is the router's list.
+
+On each managed switch: SNMP v2c on with a **read-only** community, allowed from the site's Prometheus container
+(BWL: 192.168.60.21), and LLDP on. Then on the site's Prometheus container, from the site kit (latest release,
+`customer-kits.tar.gz`, folder `network`), as root:
+
+```bash
+cd network/switches
+sh install-switches.sh THE-COMMUNITY                  # once
+sh add-switch.sh SW-MAIN-1 192.168.60.250 main         # one line per switch; site = main, riverside...
+```
+
+New alerts: **SwitchUnreachable** (critical; only for a switch that answered in the last 7 days), **SwitchPortFlapping**,
+**SwitchPortErrors**.
+
+**3. The phone system.** BWL's phones (Enconvo, a hosted Swyx/Enreach system) depend on the internet line and the
+office network. To watch the line to the phone system, ping its server from each office (ask Enconvo for the address
+of the SIP/media server your phones use):
+
+```bash
+cd network
+sh add-voip.sh PHONES sip.example.com main
+sh add-voip.sh PHONES-RIVERSIDE sip.example.com riverside
+```
+
+Overview > Internet and network then shows "Phones" with delay, jitter and loss, and two alerts:
+**PhoneSystemUnreachable** and **PhoneCallQualityPoor** (jitter over 30 ms or loss over 2% for 10 minutes). Phones
+on managed switches are named on the map (from LLDP, or the maker code for Yealink, Polycom, snom, Grandstream, Fanvil
+and Gigaset). Not measured: real call quality (MOS) inside the phone system, which needs the provider's own reports.
+If calls are choppy, also check the DrayTek's **SIP ALG** (usually best off for hosted phone systems: in the router's
+telnet/SSH console, `sys sip_alg 0`, after checking with Enconvo) and give calls priority (Bandwidth Management >>
+Quality of Service).
+
+**4. Test the network from this PC.** Machine > Health > Investigate a problem > **Test the network from this PC**.
+Runs on the PC for about a minute (over the job channel, Part AP, or WinRM), changes nothing, and gives a verdict in
+plain English, worst first: wired or Wi-Fi (signal, drops in the last day), link speed, DHCP, the router (loss, delay,
+jitter), the internet and an optional extra address such as the phone system, where on the path loss starts, the
+largest packet that gets through (MTU), every DNS server, the domain controllers, and the speed to the hub (through
+the office's relay when the PC uses one). "Also test" takes a name or IP address.
+
+## Part AU: The site helper, and Fix site setup (hub 2.69.0)
+
+The hub keeps each site's Prometheus box set up, so you don't paste fixes on it.
+
+**Getting it on.** Nothing to do at sites where the hub looks after the Proxmox host (Overview, "Containers and VMs on ..." card):
+the hub finds the container that holds `/etc/prometheus/prometheus.yml` and installs the helper in it within 15
+minutes (or press **Set up the site helper** on Customer > Agents). The Proxmox host needs hub script 6 for that:
+if its card says "update the script on the host", paste it once more. It's the last paste: from 6 on, the hub
+updates the script itself.
+
+Where there's no Proxmox host (a Prometheus on a VM or a Pi), Customer > Agents > Site setup shows one line. Paste it
+as root on the site's Prometheus box. It needs Python 3, `python3-yaml` and `openssl` (it installs them if missing).
+
+**What it does, every 2 minutes.** Fetches the hub's signed settings (checked against the hub's public key saved at
+install, `/etc/titt-site/hub.pem`), then makes the box match:
+
+| Repair | What changes |
+|---|---|
+| hub-list | `targets/titt-hub.yml` and `targets-linux/titt-hub.yml` hold the hub's machines; the windows and linux jobs read them. The old direct link to the hub (`http_sd`) is taken out. |
+| adopt | Hand-written files in `targets/` are put on the hub's list, then moved to `/etc/prometheus/titt-adopted/`. |
+| empty-jobs | Jobs with no machines at all are removed. |
+| snmp-system | The router job reads uptime too. |
+| arp | The router ARP add-on (snmp_exporter module + job). |
+| pve-multi | The Proxmox job can read several hosts. |
+
+Before a change it backs up every file (`/var/lib/titt-site/backups/`, last 20 kept). After it: `promtool check
+config`, reload, and a check a minute later. If promtool refuses, Prometheus doesn't come back, a whole job stops
+answering, or three or more machines that answered stop, everything is put back and the card says why. The same
+failed change isn't retried for an hour unless you press **Fix site setup**.
+
+**Machines.** Change machines on the hub (Customer > Agents), not in files on the site. A machine only leaves the
+site's list when you remove it on the hub (Stop checking or Uninstall agent). Renamed PCs and PCs on a new address
+are followed by the hub; each change is listed on the Site setup card under "Changes to the machine list".
+
+**On the box:** `systemctl list-timers titt-site.timer`, `journalctl -u titt-site -n 50`,
+`python3 /opt/titt-site/titt_site.py status`. To remove it: `python3 /opt/titt-site/titt_site.py uninstall`
+(Prometheus keeps its current settings).
+
+## Part AV: Firewall exceptions from the hub (hub 2.70.0)
+
+Once people don't have local admin rights, they can't allow a program through Windows Firewall. You do it from the hub.
+
+**One PC.** Machine > Fix it > **Firewall exceptions**:
+1. Press **Show this machine's firewall exceptions**. The hub reads the PC there and then and lists what it added,
+   **Programs Windows is blocking** and other exceptions made on the PC.
+2. A program in "Programs Windows is blocking" (someone pressed Cancel on the "allow access" prompt): press **Allow**.
+   That switches the block off and allows the program from the PC's own network, on office and home networks.
+3. Anything else: fill in **Add an exception**. Name it (e.g. "Sage accounts"), choose a program (full path, e.g.
+   `C:\Program Files (x86)\Sage\Accounts\Sage.exe`; `%ProgramFiles%\...` works too), port(s) or ping, then where
+   connections may come from and on which networks. The defaults (own network, office and home networks) suit most
+   cases. Choose "Going out" only if the PC blocks outgoing connections, which Windows doesn't by default.
+4. **Remove** takes out an exception the hub added. Adding the same name again replaces it.
+
+**Every PC.** Customer > All PCs > **Firewall exceptions** > Add an exception to every PC. It runs on each PC that's on,
+one at a time (tick **Servers too** to include servers); PCs that are off are listed, so add it from their Fix it tab
+later. The card lists what the hub added where, with **Remove from all**.
+
+**What the hub won't do.** It never changes or deletes rules made by Windows, Group Policy or programs (it only
+switches off the prompt's Block rules for a program you allow). It won't open Remote Desktop (3389), file sharing
+(139/445), RPC (135), WinRM (5985/5986), SSH (22), Telnet, VNC or SQL Server (1433) to "Anywhere": allow those from
+the own network or specific addresses.
+
+**Group Policy.** If the domain's firewall policy has "Apply local firewall rules: No", Windows ignores rules made on
+the PC, and the hub says so. Then add the exception to that Group Policy (Computer Configuration > Windows Settings >
+Security Settings > Windows Defender Firewall).
+
+**On the PC:** `Get-NetFirewallRule -Group 'TITT exceptions (added from the hub)'` lists the hub's rules; each one's
+description says who added it, when and why.
+
+## Part AW: Add a customer with one paste (hub 2.72.0, Windows services 2.73.0, no site box 2.74.0, Docker 2.77.0)
+
+This replaces the separate steps of Parts T, T4, AU and the internet set-up for a new site.
+
+1. Settings > Customers > **Add a customer**. Type the customer's name and choose where the site box goes:
+   * **Proxmox**: the box is a small container on the customer's Proxmox host.
+   * **Hyper-V**: the box is a small Debian VM on a Windows server with Hyper-V.
+   * **Windows services** (hub 2.73.0): no VM; the box runs as Windows services on a Windows Server 2019 or later.
+   * **No site box** (hub 2.74.0): for a small office with no server. Nothing to paste: see step 3.
+   * **NAS or Linux server, with Docker** (hub 2.77.0): the box runs as Docker containers on a NAS (Synology, QNAP,
+     UGREEN, TrueNAS) or any Linux server that has Docker with Compose 2.
+
+   Leave **More options** alone unless you need a fixed address for the box, the hub's public address (asked for once
+   for sites over the internet), or an admin account for fixes.
+2. Press **Add**. Within a minute the card shows a line to copy (and a Download link).
+3. Paste it once:
+   * **Proxmox**: in the Proxmox host's Shell (Datacenter > host > Shell) as root. It makes a read-only token, installs
+     the Proxmox and host exporters, connects the "update containers via the host" script, makes container
+     `monitoring-<name>` and sets up the VPN, Prometheus, internet checks and the site helper inside it.
+   * **Hyper-V**: in PowerShell **as administrator** on the Hyper-V server. If Hyper-V isn't on yet the script turns
+     it on and asks for a restart; paste the same line again afterwards. It downloads Debian 12 (checked against its
+     SHA512 sum), makes VM `TITT-site-<name>` (2 CPUs, 2 GB, 20 GB disk, on the external switch) and the VM sets itself up.
+   * **Windows services**: in PowerShell **as administrator** on the Windows server. It installs WireGuard, Prometheus,
+     blackbox and SNMP exporters, the job relay (port 8444, open to the local network only) and the site helper.
+     services.msc then lists "TITT Site - Prometheus", "- Network checks", "- SNMP" and "- Helper", plus WireGuard's
+     tunnel. Settings and logs are in `C:\ProgramData\titt-site` (administrators only). Monitoring pauses while that
+     server restarts, and fixes go through the agents (the hub switches Customer > Agents to job channel only).
+   * **Docker**: as root on the NAS or server (Synology/UGREEN: Control Panel > Terminal > Enable SSH, `ssh` in with an
+     admin account, `sudo -i`). Synology needs Container Manager (DSM 7.2 or later). It writes
+     `/volume1/docker/titt-site` (or `/opt/titt-site`; set `TITT_DIR=` before the line for another folder) with a
+     docker-compose.yml and starts titt-wg (VPN and job relay on 8444; wireguard-go when the kernel has no WireGuard,
+     as on Synology), titt-prometheus, titt-probes, titt-snmp, titt-node (the NAS's own health) and titt-helper. All use
+     the host's network and listen on 127.0.0.1 only, except the relay. Ports 9090, 9100, 9115, 9116 and 8444 must be
+     free. Nothing is privileged and no container gets the Docker socket. Fixes go through the agents, as for Windows
+     services. On the NAS: `cd <folder> && docker compose -p titt-site ps`, logs with `docker logs titt-helper`.
+   * **No site box**: press **Download a set-up file for a PC** once per PC and run each file on its PC (double-click;
+     it asks for admin). It installs WireGuard with that PC's own VPN to the hub and the agent. Use each file on one PC
+     only and delete it afterwards: it holds that PC's VPN key. The hub's router must forward UDP 51820 to the hub, as for
+     any VPN site. Remove on the card takes a PC's VPN key off the hub.
+4. Watch the card: VPN, Prometheus, Proxmox (Proxmox only) and **Done** tick off. The networks the box finds are added
+   to the VPN by themselves. Then press **Next: put the agent on the PCs**.
+
+5. Customer > Agents now starts with **Getting this site ready** (hub 2.75.0). Press **Put the agent on every PC**:
+   * at a site with a domain, it makes the agent share and the startup Group Policy on the domain controller the scan
+     found and installs the agent on the PCs that are on (add the admin account for fixes first, Settings > Customers);
+   * at a site with no domain, it gives **TITT-Setup-<customer>.cmd**: put it on a USB stick or a shared folder,
+     double-click it on each PC and click Yes. It works for 7 days.
+
+6. Extras (hub 2.76.0): Customer > Agents > **Extras** adds server hardware cards (iDRAC/iLO), switches and the phone
+   system from forms. Turn SNMP on on the device first (read-only community, allowed from the site box). This replaces
+   install-hardware.sh/add-bmc.sh, install-switches.sh/add-switch.sh and add-voip.sh for new sites.
+
+**If it stops.** The card says where. "The hub didn't answer over the VPN": forward UDP 51820 on the hub's router
+to the hub. A line is valid for 24 hours; **Make a new line** gives a new one (and a new VPN key). Pasting the line
+again on the same host is safe: it reuses the container or VM.

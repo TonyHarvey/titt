@@ -23,8 +23,12 @@ SKIP = {"script", "style", "svg", "noscript", "template", "head", "canvas", "ifr
 INLINE = {"a", "b", "strong", "span", "code", "em", "i", "small", "u", "abbr", "time", "kbd", "label", "sup", "sub", "mark", "s"}
 FIELD_TAGS = {"input", "select", "textarea", "button"}
 # pages that are files rather than pages
-FILE_PATHS = ("/reports/file", "/docs.md", "/docs.html", "/hub.crt", "/github/agent.zip", "/onboard/", "/phone-vpn/")
-NO_GET = ("/login", "/logout", "/sd/", "/api/")
+FILE_PATHS = ("/reports/file", "/docs.md", "/docs.html", "/hub.crt", "/github/agent.zip", "/onboard/", "/phone-vpn/",
+              "/site-join/", "/pc-setup/", "/snapshots/", "/wifi-gpo.ps1", "/perf-rec.csv")
+# hub 2.79.0: form parts the web page shows or hides with a script, by the value of another field:
+# attribute -> (the field it follows, the values that show it; None = the attribute's own space-separated values)
+SHOW_IF = {"data-k": ("kind", None), "data-r": ("remote", ["list"])}
+NO_GET = ("/login", "/logout", "/sd/", "/api/", "/site/")
 NO_POST = ("/login", "/logout", "/api/", "/actions/hub-upgrade")
 MAX_BLOCKS = 1500
 
@@ -140,7 +144,15 @@ class Conv:
         self.count = 0
         # controls that belong to a form elsewhere on the page (<select form=ahform>)
         self.outside = {}
+        self.lists = {}         # <datalist id=...> -> suggestions for <input list=...> (hub 2.79.0)
         if root is not None:
+            for d in root.find_all(lambda x: x.tag == "datalist" and x.attrs.get("id")):
+                vals = []
+                for o in d.find_all(lambda x: x.tag == "option"):
+                    v = o.attrs.get("value") or _clean(o.text())
+                    if v and v not in vals:
+                        vals.append(v)
+                self.lists[d.attrs["id"]] = vals[:300]
             for n in root.find_all(lambda x: x.tag in FIELD_TAGS and x.attrs.get("form")):
                 self.outside.setdefault(n.attrs["form"], []).append(n)
 
@@ -251,6 +263,9 @@ class Conv:
                     # side-by-side meter rows (CPU, Memory, Disk) become one block of bars
                     if x["t"] == "meters" and out and out[-1]["t"] == "meters":
                         out[-1]["items"].extend(x["items"])
+                    elif x["t"] == "table" and out and out[-1]["t"] == "filter":
+                        x["filter"] = out.pop()["placeholder"]     # app 1.6.0 draws a filter box over the table
+                        out.append(x)
                     else:
                         out.append(x)
             else:
@@ -271,6 +286,8 @@ class Conv:
         if t in FIELD_TAGS:      # a lone field outside a form: drawn with the form it belongs to
             if n.attrs.get("form"):
                 return []
+            if t == "input" and "querySelectorAll('tr.pr')" in (n.attrs.get("oninput") or ""):
+                return [{"t": "filter", "placeholder": n.attrs.get("placeholder") or "Filter"}]
             txt = _clean(n.text())
             return [{"t": "p", "spans": [{"text": txt, "muted": True}]}] if txt and t == "button" else []
         if t == "table":
@@ -429,14 +446,31 @@ class Conv:
                 lab = next(f.find_all(lambda x: x.tag == "label" and x.attrs.get("for") == lid), None)
                 if lab:
                     return _clean(lab.text())
-            return ctrl.attrs.get("placeholder") or ctrl.attrs.get("aria-label") or ctrl.attrs.get("title") or ""
+            got = ctrl.attrs.get("placeholder") or ctrl.attrs.get("aria-label") or ctrl.attrs.get("title") or ""
+            if not got and ctrl.parent is not None:
+                # bare words around a box ("Electricity price <input> pence per kWh"): the words before, units after
+                kids = ctrl.parent.kids
+                i = kids.index(ctrl)
+                before = _clean(kids[i - 1]) if i > 0 and isinstance(kids[i - 1], str) else ""
+                after = _clean(kids[i + 1]) if i + 1 < len(kids) and isinstance(kids[i + 1], str) else ""
+                got = f"{before} ({after})" if before and after else before or after
+            return got
 
-        def walk(n):
+        def add(x, show):
+            if show:
+                x["show"] = show
+            fields.append(x)
+
+        def walk(n, parent_show=None):
             for k in n.kids:
                 if isinstance(k, str):
                     continue
                 if k.tag in SKIP:
                     continue
+                show = parent_show
+                for a, (fld, vals) in SHOW_IF.items():
+                    if k.attrs.get(a) is not None:
+                        show = {"field": fld, "values": vals if vals is not None else k.attrs[a].split()}
                 if k.tag == "input":
                     typ = (k.attrs.get("type") or "text").lower()
                     name = k.attrs.get("name", "")
@@ -450,15 +484,30 @@ class Conv:
                         grp = next((x for x in fields if x.get("name") == name and x["type"] == "radio"), None)
                         if grp is None:
                             grp = {"type": "radio", "name": name, "label": "", "options": [], "value": ""}
-                            fields.append(grp)
-                        grp["options"].append({"value": k.attrs.get("value", "on"), "label": label_of(k)})
+                            add(grp, show)
+                        opt = {"value": k.attrs.get("value", "on"), "label": label_of(k)}
+                        # a choice drawn as a card (Add a customer's "where"): its bold title, and the rest under it
+                        lab = k.parent if k.parent is not None and k.parent.tag == "label" else None
+                        b = next(lab.find_all(lambda x: x.tag in ("b", "strong")), None) if lab is not None else None
+                        if b is not None:
+                            opt["label"] = _clean(b.text())
+                            after = b.parent.kids[b.parent.kids.index(b) + 1:]
+                            sub = " · ".join(t for t in (_clean(x if isinstance(x, str) else x.text()) for x in after) if t)
+                            if sub:
+                                opt["sub"] = sub
+                        if "disabled" in k.attrs:
+                            opt["disabled"] = True
+                        grp["options"].append(opt)
                         if "checked" in k.attrs:
                             grp["value"] = k.attrs.get("value", "on")
                     else:
-                        fields.append({"type": typ, "name": name, "label": label_of(k), "value": k.attrs.get("value", ""),
-                                       "checked": "checked" in k.attrs, "on": k.attrs.get("value", "on"),
-                                       "placeholder": k.attrs.get("placeholder", ""), "required": "required" in k.attrs,
-                                       "min": k.attrs.get("min", ""), "max": k.attrs.get("max", "")})
+                        x = {"type": typ, "name": name, "label": label_of(k), "value": k.attrs.get("value", ""),
+                             "checked": "checked" in k.attrs, "on": k.attrs.get("value", "on"),
+                             "placeholder": k.attrs.get("placeholder", ""), "required": "required" in k.attrs,
+                             "min": k.attrs.get("min", ""), "max": k.attrs.get("max", "")}
+                        if self.lists.get(k.attrs.get("list")):
+                            x["suggest"] = self.lists[k.attrs["list"]]
+                        add(x, show)
                 elif k.tag == "select":
                     opts, val = [], None
                     for o in k.find_all(lambda x: x.tag == "option"):
@@ -466,12 +515,14 @@ class Conv:
                         opts.append({"value": v, "label": _clean(o.text())})
                         if "selected" in o.attrs and val is None:
                             val = v
-                    fields.append({"type": "select", "name": k.attrs.get("name", ""), "label": label_of(k), "options": opts,
-                                   "value": val if val is not None else (opts[0]["value"] if opts else ""),
-                                   "multiple": "multiple" in k.attrs})
+                    add({"type": "select", "name": k.attrs.get("name", ""), "label": label_of(k), "options": opts,
+                         "value": val if val is not None else (opts[0]["value"] if opts else ""),
+                         "multiple": "multiple" in k.attrs,
+                         # a picker that sends its form as soon as it changes (customer pickers): app 1.6.0 does the same
+                         "autosubmit": "submit()" in (k.attrs.get("onchange") or "")}, show)
                 elif k.tag == "textarea":
-                    fields.append({"type": "textarea", "name": k.attrs.get("name", ""), "label": label_of(k), "value": k.text(),
-                                   "placeholder": k.attrs.get("placeholder", "")})
+                    add({"type": "textarea", "name": k.attrs.get("name", ""), "label": label_of(k), "value": k.text(),
+                         "placeholder": k.attrs.get("placeholder", "")}, show)
                 elif k.tag == "button":
                     if (k.attrs.get("type") or "submit").lower() != "submit":
                         continue
@@ -479,16 +530,22 @@ class Conv:
                                     "name": k.attrs.get("name", ""), "value": k.attrs.get("value", ""),
                                     "danger": "danger" in k.cls(), "secondary": "sec" in k.cls(), "confirm": _confirm(k)})
                 elif k.tag == "label" and any(isinstance(x, Node) and x.tag in FIELD_TAGS for x in k.find_all(lambda x: True)):
-                    walk(k)
+                    if any(x.tag == "input" and (x.attrs.get("type") or "").lower() == "radio" for x in k.kids if isinstance(x, Node)):
+                        # its words are the option's own label: don't repeat them as text under the choices
+                        holder = Node("div")
+                        holder.kids = [x for x in k.kids if isinstance(x, Node) and x.tag in FIELD_TAGS]
+                        walk(holder, show)
+                    else:
+                        walk(k, show)
                 elif k.tag in ("p", "div", "span", "small", "b", "h3", "h4", "a", "table", "ul", "li", "details", "summary", "pre", "code", "td", "tr", "th", "tbody", "thead", "label", "em", "strong", "fieldset", "legend"):
                     has_field = any(True for _ in k.find_all(lambda x: x.tag in FIELD_TAGS))
                     if has_field:
-                        walk(k)
+                        walk(k, show)
                     else:
                         sp = self.tidy(self.spans(k))
                         if sp and id(k) not in seen:
                             seen.add(id(k))
-                            fields.append({"type": "info", "spans": sp})
+                            add({"type": "info", "spans": sp}, show)
         walk(f)
         for ctrl in self.outside.get(f.attrs.get("id", ""), []):
             holder = Node("div")
@@ -581,9 +638,29 @@ def page(W, token, path, hops=3):
     html = data.decode("utf-8", "replace")
     title, blocks = to_blocks(html)
     out = {"path": path, "title": title, "blocks": blocks, "status": status}
-    if "/disk-scan-status" in html:      # a disk scan is running: the web page polls; the app reloads (app 1.4.0)
-        out["refresh"] = 8
+    out.update(_refresh(path, main_of(html)))
     return out
+
+
+def _refresh(path, html):
+    """Pages that update themselves in a browser (a scan, a test or a set-up step running) ask the app to reload them:
+    {"refresh": seconds} and, where the page moved on to a new address, {"path": that address} (app 1.6.0 follows it)."""
+    if "/disk-scan-status" in html:      # a disk scan is running: the web page polls; the app reloads (app 1.4.0)
+        return {"refresh": 8}
+    m = re.search(r"var job=(\"[\w-]{8,40}\")", html)
+    if m and "/live-result" in html:     # Live check: the page started a job; reloading the same address would start another
+        import json
+        job = json.loads(m.group(1))
+        q = parse_qs(urlparse(path).query)
+        q["job"] = [job]
+        return {"refresh": 4, "path": urlparse(path).path + "?" + urlencode([(k, v) for k, vs in q.items() for v in vs])}
+    m = re.search(r"setTimeout\(function\(\)\{[^}]*location\.reload\(\)\},\s*(\d+)\)", html)
+    if m:                                # the network test, Add a customer's progress
+        return {"refresh": max(3, int(m.group(1)) // 1000)}
+    m = re.search(r"setTimeout\(function\(\)\{location\.href='(/[^']*)'\},\s*(\d+)\)", html)
+    if m:                                # Settings > Hub health: the health test is running, then its result opens
+        return {"refresh": max(3, int(m.group(2)) // 1000), "next": m.group(1)}
+    return {}
 
 
 def form(W, token, action, fields):

@@ -105,12 +105,15 @@ groups:
           summary: "{{ $labels.instance }} crashed or lost power ({{ $labels.type }})"
           description: "Windows recorded an unexpected shutdown / bugcheck. Check System log events 41, 6008 and 1001 for the cause. This alerts even on machines marked as switched off on purpose: a power loss, a held power button or a crash isn't a planned shutdown."
 
+      # Only for agents before 1.8.1: newer agents send per-event counts and group disk_verdict (customer_rules.yml)
+      # decides, with the same rules as the Disk health check. Warning, not critical: on its own this can be event 153
+      # (a retry that worked).
       - alert: DiskOrFilesystemErrors
-        expr: (time() - monitoring_events_last_seen_timestamp_seconds{type=~"disk_errors|filesystem_errors"}) < 2700
-        labels: {severity: critical}
+        expr: ((time() - monitoring_events_last_seen_timestamp_seconds{type=~"disk_errors|filesystem_errors"}) < 2700) unless on (customer, instance) monitoring_filesystem_events_7d
+        labels: {severity: warning}
         annotations:
           summary: "{{ $labels.instance }}: {{ $labels.type }} in the event log"
-          description: "Disk or NTFS errors often come before a disk failure or data corruption. Check the RAID controller/disk health and backups now."
+          description: "Disk or NTFS warnings. Run the Disk health check (Fix it tab) for the verdict. Update this machine's agent to 1.8.1 so the hub can tell a harmless retry from a failing disk."
 
       - alert: SecurityLogCleared
         expr: (time() - monitoring_events_last_seen_timestamp_seconds{type="security_log_cleared"}) < 2700
@@ -131,7 +134,7 @@ groups:
         labels: {severity: info}
         annotations:
           summary: "{{ $labels.instance }}: a new Windows service was installed"
-          description: "Usually software installs/updates; occasionally malware persistence. System log event 7045 has the details."
+          description: '{{ with printf "monitoring_new_service_info{customer=%q,instance=%q}" $labels.customer $labels.instance | query }}{{ range . }}Service {{ .Labels.service }} ({{ .Labels.path }}). {{ end }}{{ end }}Usually a program being installed or updated; occasionally malware making itself start with Windows. Services that Windows, Defender, Edge, Office and Sophos reinstall on their own updates are left out (agent 1.8.2). System log event 7045 has the details.'
 
       - alert: ManyFailedLogons
         expr: monitoring_events_24h{type="failed_logons"} > 100

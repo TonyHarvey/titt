@@ -1,0 +1,51 @@
+# promtool test rules step3/tests/network_rules.test.yml  (hub 2.67.0: switches and the phone system)
+rule_files:
+  - ../hub-config/customer_rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # SW-1 answered for 2 hours, then stops; SW-NEW never answered (just added with a wrong community: no alert)
+      - series: 'up{job="snmp_switch",customer="bwl",instance="SW-1",site="main"}'
+        values: '1x120 0x20'
+      - series: 'up{job="snmp_switch",customer="bwl",instance="SW-NEW",site="main"}'
+        values: '0x140'
+      # port 3 drops every few minutes; port 4 is admin-down and changes (ignored)
+      - series: 'ifOperStatus{job="snmp_switch",customer="bwl",instance="SW-1",ifIndex="3",ifName="ge3"}'
+        values: '1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2'
+      - series: 'ifAdminStatus{job="snmp_switch",customer="bwl",instance="SW-1",ifIndex="3",ifName="ge3"}'
+        values: '1x20'
+      - series: 'ifOperStatus{job="snmp_switch",customer="bwl",instance="SW-1",ifIndex="4",ifName="ge4"}'
+        values: '1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2'
+      - series: 'ifAdminStatus{job="snmp_switch",customer="bwl",instance="SW-1",ifIndex="4",ifName="ge4"}'
+        values: '2x20'
+      # the phone system: answers, but the delay swings between 10 and 90 ms
+      - series: 'probe_success{job="network_ping",customer="bwl",kind="voip",site="main",instance="PHONES"}'
+        values: '1x60'
+      - series: 'probe_icmp_duration_seconds{job="network_ping",customer="bwl",kind="voip",site="main",instance="PHONES",phase="rtt"}'
+        values: '0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090 0.010 0.090'
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: SwitchUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, job: snmp_switch, customer: bwl, instance: SW-1, site: main}
+            exp_annotations:
+              summary: "bwl: switch SW-1 isn't answering"
+              description: "The switch stopped answering the monitoring container. Every PC, phone and printer plugged into it is probably cut off too (the hub holds back their own alerts and lists them in one incident). Check its power and the cable from it towards the router."
+      - eval_time: 19m
+        alertname: SwitchPortFlapping
+        exp_alerts:
+          - exp_labels: {severity: warning, job: snmp_switch, customer: bwl, instance: SW-1, ifIndex: "3", ifName: ge3}
+            exp_annotations:
+              summary: "bwl: SW-1 port ge3 keeps dropping (19 changes in an hour)"
+              description: "Whatever is plugged into this port keeps losing its connection. Usually a damaged cable or wall socket, a PC's network card going to sleep, or a failing phone or device. Customer > Network map shows what is on the port."
+      - eval_time: 30m
+        alertname: PhoneCallQualityPoor
+        exp_alerts:
+          - exp_labels: {severity: warning, customer: bwl, site: main, instance: PHONES}
+            exp_annotations:
+              summary: "bwl main office: calls are likely choppy (jitter or loss to PHONES: 40)"
+              description: "Delay to the phone system is uneven (jitter over 30 ms) or packets are lost (over 2%). Calls break up or sound robotic. Usually the internet line is full (a big upload or backup), Wi-Fi phones, or the line itself. Check the router's traffic, and give calls priority (DrayTek: Bandwidth Management >> Quality of Service, VoIP first)."
+      - eval_time: 30m
+        alertname: PhoneSystemUnreachable
+        exp_alerts: []

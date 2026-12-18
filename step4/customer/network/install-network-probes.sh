@@ -59,7 +59,7 @@ UNIT
 
 # keep the extra modules added by network/arp and hardware kits when this is run again
 EXTRA=""
-for f in snmp-arp.yml snmp-hardware.yml; do if [ -f "/etc/snmp_exporter/$f" ]; then EXTRA="$EXTRA --config.file=/etc/snmp_exporter/$f"; fi; done
+for f in snmp-arp.yml snmp-hardware.yml snmp-switch.yml snmp-switch-auth.yml; do if [ -f "/etc/snmp_exporter/$f" ]; then EXTRA="$EXTRA --config.file=/etc/snmp_exporter/$f"; fi; done
 cat > /etc/systemd/system/snmp_exporter.service <<UNIT
 [Unit]
 Description=SNMP exporter (DrayTek routers)
@@ -83,4 +83,5 @@ done
 echo
 echo "Test ping:  curl -s 'http://127.0.0.1:9115/probe?module=icmp&target=1.1.1.1' | grep ^probe_success"
 echo "Test SNMP:  curl -s 'http://127.0.0.1:9116/snmp?auth=draytek&module=if_mib&target=192.168.60.99' | grep -m3 ifOperStatus"
+echo "Uptime:     curl -s 'http://127.0.0.1:9116/snmp?auth=draytek&module=system&target=192.168.60.99' | grep ^sysUpTime"
 systemctl --no-pager --lines=0 status blackbox_exporter snmp_exporter | grep -E "●|Active"

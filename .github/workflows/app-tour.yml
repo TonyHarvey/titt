@@ -1,0 +1,75 @@
+# Runs the TITT Android app in an emulator against the demo hub (made-up Acme data) and against every real-hub
+# test snapshot in tools/guide-screenshots/snapshots/ (Settings > Hub health > Record a test snapshot), opening every
+# screen in light and dark mode. Fails on a crash, a screen that shows a load error, or the app disagreeing with the
+# hub (alert count, machine list). The screenshots are kept as the run's "app-tour" artifact.
+name: app-tour
+on:
+  pull_request:
+    paths: ["android/**", "step3/app/**", "tools/guide-screenshots/**", ".github/workflows/app-tour.yml"]
+  push:
+    branches: [main]
+    paths: ["android/**", "step3/app/**", "tools/guide-screenshots/**", ".github/workflows/app-tour.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    # Off unless the repo variable USE_ACTIONS is true (Settings > Secrets and variables > Actions > Variables),
+    # so nothing uses paid minutes by itself. Run workflow by hand still works. Without Actions: tools/release.sh.
+    if: vars.USE_ACTIONS == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Build the app and its tour test
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+      - name: Start the demo hubs
+        run: |
+          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q requests pydantic cryptography
+          cd tools/guide-screenshots
+          RIG_STATE=/tmp/rig-demo RIG_PORT=8099 nohup /tmp/t/bin/python rig.py > /tmp/rig-demo.log 2>&1 &
+          hubs="demo=http://10.0.2.2:8099"
+          port=8100
+          for f in snapshots/*.json.gz; do
+            [ -e "$f" ] || continue
+            label=$(basename "$f" .json.gz)
+            SNAPSHOT="$f" RIG_STATE=/tmp/rig-$label RIG_PORT=$port nohup /tmp/t/bin/python rig.py > /tmp/rig-$label.log 2>&1 &
+            hubs="$hubs $label=http://10.0.2.2:$port"
+            port=$((port + 1))
+          done
+          echo "HUBS=$hubs" >> "$GITHUB_ENV"
+          sleep 8
+          for p in $(seq 8099 $((port - 1))); do curl -fsS "http://127.0.0.1:$p/api/v1/ping" || { cat /tmp/rig-*.log; exit 1; }; echo; done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tour the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          working-directory: android
+          script: OUT=$GITHUB_WORKSPACE/tour-out sh tools/run-tour.sh
+      - name: Demo hub logs
+        if: always()
+        run: tail -n 50 /tmp/rig-*.log; ls /tmp/titt-replay-miss.log >/dev/null 2>&1 && sort /tmp/titt-replay-miss.log | uniq -c | sort -rn | head -30 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-tour
+          path: tour-out/
+          if-no-files-found: warn

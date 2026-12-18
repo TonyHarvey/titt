@@ -518,9 +518,45 @@ def _connections(add, web=None):
     except Exception as e:
         add("HTTPS certificate", "warn", f"couldn't read it: {e}")
 
+    try:      # hub 2.67.1: the help desk (alerts and incidents open tickets there)
+        import zammad
+        if not zammad.configured():
+            add("Zammad tickets", "skip", "not set up (optional): Settings > Hub upkeep > Zammad help desk", "/settings?tab=hub#zammad")
+        else:
+            t0 = time.time()
+            me = zammad.me()
+            q = len(zammad.state().get("queue", []))
+            add("Zammad tickets", "warn" if q or not zammad.enabled() else "ok",
+                f"signed in as {me.get('firstname', '')} {me.get('lastname', '')}".strip()
+                + (f"; {q} ticket change(s) waiting to be sent" if q else "")
+                + ("" if zammad.enabled() else "; paused, so no new tickets"), "/settings?tab=hub#zammad", secs=time.time() - t0)
+    except Exception as e:
+        add("Zammad tickets", "fail", e, "/settings?tab=hub#zammad")
 
 def _customers(add):
     """Per customer: data arriving, agents reporting, and the WinRM port answering (TCP connect only)."""
+    try:        # hub 2.68.0: a machine that dropped off its site's list vanishes from every count, so say so here
+        import stopped
+        lost = stopped.find(fresh=True)
+        add("Machines still being checked", "fail" if lost else "ok",
+            ("; ".join(f"{r['customer']}: {r['name']} not checked since {stopped._when(r['last'])}" for r in lost[:12])
+             + (f" and {len(lost) - 12} more" if len(lost) > 12 else "") + ". " + lost[0]["why"]) if lost
+            else "every machine checked in the last 7 days still is", "/")
+    except Exception as e:
+        add("Machines still being checked", "fail", f"{type(e).__name__}: {e}", "/")
+    try:        # hub 2.69.0: each site's helper keeps its Prometheus set up
+        import site_setup
+        from web_core import customers
+        bad = []
+        for c in customers():
+            st, line = site_setup.status(c)
+            if st in ("failed", "silent", "none"):
+                bad.append((st, f"{c}: {line}"))
+        add("Site setup", "fail" if any(b[0] == "failed" for b in bad) else "warn" if bad else "ok",
+            "; ".join(b[1] for b in bad)[:500] if bad else "every site's Prometheus is in sync with the hub",
+            "/customer?tab=agents" + (f"&c={bad[0][1].split(':')[0]}" if bad else ""))
+    except Exception as e:
+        add("Site setup", "warn", f"{type(e).__name__}: {e}")
     try:
         rows = prom('up{job="windows"}')
     except Exception as e:
@@ -543,7 +579,24 @@ def _customers(add):
     for c in sorted(by):
         ms = by[c]
         on = [l for l, v in ms if v == 1]
-        add(f"{c}: machines reporting", "ok" if on else "fail", f"{len(on)} of {len(ms)} Windows machines online")
+        try:     # a machine marked "switched off on purpose" being off isn't a hub fault (hub 2.64.1)
+            import expected_off
+            off_ok = [l for l, v in ms if v != 1 and expected_off.get(c, l.get("instance", "").split(":")[0])]
+        except Exception:
+            off_ok = []
+        try:      # hub 2.67.1: the office network probes (internet, VPN, routers, switches, phone system) answer
+            net = prom(f'count by (job) (up{{customer="{c}",job=~"network_ping|network_http|snmp|snmp_switch"}} == 1)')
+            dead = prom(f'count by (job) (up{{customer="{c}",job=~"network_ping|network_http|snmp|snmp_switch"}} == 0)')
+            if net or dead:
+                bad = {l.get("job"): int(v) for l, v in dead}
+                add(f"{c}: network probes", "warn" if bad else "ok",
+                    ("not answering: " + ", ".join(f"{j} ({n})" for j, n in sorted(bad.items())) if bad else
+                     "answering: " + ", ".join(sorted(l.get("job", "") for l, _ in net))), f"/customer?c={c}&tab=network")
+        except Exception:
+            pass
+        add(f"{c}: machines reporting", "ok" if on or (off_ok and len(off_ok) == len(ms)) else "fail",
+            f"{len(on)} of {len(ms)} Windows machines online"
+            + (f", {len(off_ok)} switched off on purpose" if off_ok else ""))
         if on:
             n = agents.get(c, 0)
             add(f"{c}: agent data", "ok" if n else "warn",

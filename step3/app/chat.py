@@ -193,6 +193,19 @@ def _machine_detail(cust, inst):
         d["installed_programs"] = _program_list(cust, inst)
     except Exception:
         pass
+    try:   # hub 2.67.1: where it's plugged in, and its last network test from the PC
+        import sitemap
+        w = sitemap.where(cust, inst)
+        if w:
+            d["plugged_into"] = w
+        import nettest
+        r = nettest.results(cust, inst)
+        if r:
+            last = r[0]
+            d["last_network_test"] = {"when": datetime.fromtimestamp(last.get("at", 0), UK).strftime("%a %d %b %H:%M"),
+                                      "verdict": last.get("verdict") or last.get("error")}
+    except Exception:
+        pass
     try:   # hub 2.62.0
         import log_insight
         ll = log_insight.ai_lines(cust, inst, minutes=24 * 60, limit=30)
@@ -242,6 +255,35 @@ def _tasks():
             for f in ALLOWED if f in fixes.FIXES]
 
 
+def _incidents():
+    """hub 2.67.1: alerts that started together at one office, with the likely cause (incidents.py)."""
+    try:
+        import incidents
+        return [{"office": f"{i['customer']} {incidents.site_title(i['site'])}",
+                 "started": datetime.fromtimestamp(i["start"], UK).strftime("%a %d %b %H:%M"),
+                 "ongoing": not i.get("end"),
+                 "minutes": round(((i.get("end") or time.time()) - i["start"]) / 60),
+                 "likely_cause": incidents.cause_text(i),
+                 "alerts": [m["summary"] + (f" (held back: {m['held']})" if m.get("held") else "") for m in i["members"]][:15]}
+                for i in incidents.recent(days=7)[:10]]
+    except Exception:
+        return []
+
+
+def _network(fleet):
+    """hub 2.67.1: internet, VPN, router, switch and phone system status per office (common.network_snapshot)."""
+    try:
+        from common import network_snapshot
+        out = {}
+        for c in fleet:
+            snap = network_snapshot(c)
+            if snap and (snap.get("sites") or snap.get("switches")):
+                out[c] = snap
+        return out
+    except Exception:
+        return {}
+
+
 def gather(question, turns):
     fleet = _fleet()
     recent = " ".join(t["q"] + " " + t.get("a", "") for t in turns[-2:])
@@ -251,6 +293,8 @@ def gather(question, turns):
             "alerts_firing_now": _alerts(),
             "alerts_last_7_days": _history(),
             "recent_hub_actions": _hub_actions(),
+            "incidents_last_7_days": _incidents(),
+            "network": _network(fleet),
             "available_tasks": _tasks()}
     if named:
         data["machine_details"] = [_machine_detail(c, m) for c, m in named]

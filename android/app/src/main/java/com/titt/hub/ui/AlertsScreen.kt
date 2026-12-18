@@ -1,13 +1,16 @@
 package com.titt.hub.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +49,16 @@ fun AlertsScreen(openMachine: (String, String) -> Unit) {
                 val list = l.data?.arr("alerts")
                 if (list == null) { if (l.error == null) item { Loading() }; return@LazyColumn }
                 if (list.isEmpty()) item { TittCard { Empty("No alerts firing. Offline PCs show on Machines.") } }
-                items(list, key = { it.str("fp") + it.str("since") }) { a ->
+                // hub 2.79.0: alerts in an incident (several problems at one office at once) come first, under it,
+                // the likely cause first and anything held back behind it last
+                val byInc = list.filter { it.obj("incident").str("id").isNotEmpty() }.groupBy { it.obj("incident").str("id") }
+                byInc.forEach { (id, members) ->
+                    item(key = "inc-$id") { IncidentCard(members.first().obj("incident"), members.size) }
+                    items(members.sortedBy { it.str("held").isNotEmpty() }, key = { "i-" + it.str("fp") + it.str("since") }) { a ->
+                        AlertCard(a, openMachine, { fix = it }, { ignore = it })
+                    }
+                }
+                items(list.filter { it.obj("incident").str("id").isEmpty() }, key = { it.str("fp") + it.str("since") }) { a ->
                     AlertCard(a, openMachine, { fix = it }, { ignore = it })
                 }
             }
@@ -56,16 +68,32 @@ fun AlertsScreen(openMachine: (String, String) -> Unit) {
     ignore?.let { lab -> IgnoreDialog(lab, { ignore = null }) { msg, ok -> ignore = null; notice = msg to ok; l.reload() } }
 }
 
+/** The head of an incident: what it is, the likely cause, and its timeline. */
+@Composable
+fun IncidentCard(inc: JsonObject, n: Int) {
+    val router = LocalRouter.current
+    val (fg, bg) = toneColors(Tone.Bad)
+    Column(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(inc.str("title").ifEmpty { "Incident: $n problems at once" }, style = MaterialTheme.typography.titleMedium, color = fg)
+        Text("Likely cause: " + inc.str("cause") + ". Fix that first; the rest are probably behind it.", style = MaterialTheme.typography.bodyMedium, color = fg)
+        Button(onClick = { router.go(inc.str("path").ifEmpty { "/incident?id=" + android.net.Uri.encode(inc.str("id")) }) }) { Text("Open the timeline") }
+    }
+}
+
 @Composable
 fun AlertCard(a: JsonObject, openMachine: ((String, String) -> Unit)?, onFix: (FixRequest) -> Unit, onIgnore: (Map<String, String>) -> Unit) {
     val c = a.str("customer"); val m = a.str("machine")
     TittCard {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Badge(if (a.str("severity") == "critical") "critical" else a.str("severity"), toneFor(a.str("severity")))
+            // hub 2.78.4: the fix ran, the machine hasn't reported since; 2.79.0: held back behind another problem
+            if (a.str("fixed_minutes_ago").isNotEmpty()) Badge("fixed, waiting", Tone.Fixed)
+            if (a.str("held").isNotEmpty()) Badge("held back", Tone.Plain)
             Muted(ago(a.str("since")))
         }
         Text(a.str("summary"), style = MaterialTheme.typography.titleMedium)
         MachineName(listOf(c, hostOf(m)).filter { it.isNotEmpty() }.joinToString(" · ") + " · " + a.str("name"))
+        if (a.str("held").isNotEmpty()) Muted("Probably because " + a.str("held") + ". Not emailed on its own; it is if it's still down once that's fixed.")
         if (a.str("description").isNotEmpty()) Muted(a.str("description").take(400))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             val f = a.obj("fix")

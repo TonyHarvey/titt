@@ -42,7 +42,22 @@ def machine_list(tab, find=""):
     h = ["<h1>Machines</h1>",
          f"<p class=sub>{'No machine matches ' + esc(repr(find)) + '. ' if find and not ms else ''}"
          "Pick a machine to check it, fix it, manage its users or see what's been done to it.</p>"]
-    for cust in sorted({c for c, _ in ms}):
+    if not find:
+        try:
+            import stopped
+            h.append(stopped.card(None, cust_label))
+        except Exception:
+            logging.exception("stopped-checking card failed")
+    import web_linux
+    t = find.strip().lower()
+    lin_all = web_linux.hosts()
+    ms = [m for m in ms if (m[0], m[1]) not in {(c, i) for c, i, _ in lin_all}]
+    lin = [(c, i, k) for c, i, k in lin_all if not t or t in i.lower()]
+    if lin:
+        lup = _by_machine('up{job="linux"}')
+    if find and lin and not ms:      # the "no machine matches" line was written before the Linux hosts were looked at
+        h[1] = "<p class=sub>Pick a machine to check it, fix it, manage its users or see what's been done to it.</p>"
+    for cust in sorted({c for c, _ in ms} | {c for c, _, _ in lin}):
         h.append(f"<div class=card><h2>{esc(cust_label(cust))}</h2><div class=mlist>")
         order = lambda m: ({"hyperv-host": 0, "workstation": 2}.get(roles.get(m, ""), 1), m[1])
         for c, i in sorted((m for m in ms if m[0] == cust), key=order):
@@ -53,6 +68,13 @@ def machine_list(tab, find=""):
             h.append(f"<a class=mrow href='/machine?m={quote(c + '|' + i)}&tab={esc(tab)}'><b>{esc(i.split(':')[0])}</b>"
                      f"<span class=muted>{esc(ROLE_NAME.get(roles.get((c, i), ''), ''))}{' · ' + esc(sites[(c, i)].title()) if sites.get((c, i)) else ''}</span>"
                      f"<span class='badge {s}'>{word}</span></a>")
+        for c, i, kind in (x for x in lin if x[0] == cust):      # hub 2.65.0: Proxmox and Linux hosts
+            down = lup.get((c, i)) != 1
+            off_ok = down and expected_off.is_set(c, i)
+            s = "" if off_ok else "bad" if down else sev.get((c, i.split(":")[0]), "ok")
+            word = "switched off" if off_ok else "offline" if down else {"bad": "critical", "warn": "alert", "ok": "healthy"}[s]
+            h.append(f"<a class=mrow href='/machine?m={quote(c + '|' + i)}&tab={'logs' if tab == 'logs' else 'health'}'><b>{esc(i.split(':')[0])}</b>"
+                     f"<span class=muted>{esc(kind)}</span><span class='badge {s}'>{word}</span></a>")
         h.append("</div></div>")
     return "".join(h)
 
@@ -73,7 +95,16 @@ def machine_page(q, msg=""):
     name = inst.split(":")[0]
     role = A.role(cust, inst)
     if role is None:
-        return f"<div class='notice err'>{esc(inst)} isn't reporting to the hub.</div>" + machine_list(tab)
+        import web_linux     # hub 2.65.0: Proxmox and Linux hosts have a page too
+        kind = web_linux.find(cust, inst)
+        if kind:
+            return web_linux.page(q, cust, inst, kind, msg)
+        try:
+            import stopped
+            lost = stopped.notice(cust, inst)
+        except Exception:
+            lost = ""
+        return (lost or f"<div class='notice err'>{esc(inst)} isn't reporting to the hub.</div>") + machine_list(tab)
     up = _by_machine(f'up{{customer="{cust}",instance="{inst}",job="windows"}}')
     down = up.get((cust, inst)) != 1
     mine = [(l, a, s) for l, a, s in _active_alerts() if same_machine(l, cust, inst)]
@@ -277,6 +308,13 @@ def attention_cards(cust, inst):
             h.append("<div class=card><h2>Changes from normal</h2>" + d + "</div>")
     except Exception:
         logging.exception("drift card failed")
+    try:   # hub 2.64.0: the same verdict as the Disk health check and the disk alerts
+        import disk_health
+        import fixes
+        c = disk_health.card(prom, cust, inst, esc, lambda f, p: fixes.sign({'c': cust, 'm': inst, 'f': f, 'p': p}, days=1))
+        (h.append(c) if c else None)
+    except Exception:
+        logging.exception("disk health card failed")
     for f, ok in ((pcdiag.crash_card, "no crashes in 30 days"), (pcdiag.wear_card, "")):
         try:
             c = f(cust, inst)
@@ -316,7 +354,18 @@ programs run for the first time, and what the hub did. Read-only, about 20 secon
 <label class=fl>From (UK time)<input type="datetime-local" name="t" value="{esc(q.get('t', now))}"></label>
 <label class=fl>For<select name="w">{wins}</select></label>
 <label class=chk><input type="checkbox" name="ai" value="1" {"checked" if q.get("ai", "1") == "1" else ""}> AI analysis</label>
-<button class=sec>Look back</button></form></details></div>"""
+<button class=sec>Look back</button></form></details>{_nettest_card(q, cust, inst)}</div>"""
+
+
+def _nettest_card(q, cust, inst):
+    """hub 2.67.0: Test the network from this PC (nettest.py), with where it is plugged in (sitemap.py)."""
+    try:
+        import nettest
+        import web_network
+        return nettest.card(cust, inst, CSRF, esc, q.get("nettest") == "1", web_network.machine_port_line(cust, inst))
+    except Exception:
+        logging.exception("network test card failed")
+        return ""
 
 
 def health_tab(q, sel, cust, inst, down=False):
@@ -413,6 +462,118 @@ def rustdesk_rows(cust, inst, hid):
                      f"<div class=muted>{desc}</div></div><button class=sec>{btn}</button></form>")
 
 
+FW_FORM_JS = ("<script>(function(){var f=document.getElementById('fwadd');if(!f)return;function s(){var k=f.kind.value,r=f.remote.value;"
+              "f.querySelectorAll('[data-k]').forEach(function(e){e.style.display=e.getAttribute('data-k').split(' ').indexOf(k)<0?'none':''});"
+              "f.querySelector('[data-r]').style.display=r==='list'?'':'none'}f.kind.onchange=s;f.remote.onchange=s;s()})();</script>")
+
+
+def firewall_form(hid, back, target="this PC", action="/actions/fix", extra="", heading=True):
+    """The 'Add a firewall exception' form, for one machine (Fix it tab) or every PC (Customer > All PCs)."""
+    return ('<h4 style="margin-bottom:0">Add an exception</h4>' if heading else "") + f"""<p class=muted style="margin:4px 0 0">For a program, the port(s) are optional:
+leave them empty to let it use any port.</p><form id=fwadd class=f method=post action={action} style="margin-top:12px">{hid}<input type=hidden name=back value={back}>
+<input type=hidden name=fix value=firewall-add>
+<label class=fl>Name<input name=rule required maxlength=60 placeholder="e.g. Sage accounts"></label>
+<label class=fl>Allow<select name=kind><option value=program>A program</option><option value=port>Port(s)</option><option value=ping>Ping (so it answers ping)</option></select></label>
+<label class=fl data-k=program>Program's full path<input name=exe placeholder="C:\\Program Files\\App\\app.exe"></label>
+<label class=fl data-k="port program">Port(s)<input name=ports placeholder="e.g. 443 or 8000-8010"></label>
+<label class=fl data-k="port program">Protocol<select name=protocol><option value=tcp>TCP</option><option value=udp>UDP</option><option value=both>TCP and UDP</option></select></label>
+<label class=fl>Connections<select name=direction><option value=in>Coming in to {esc(target)}</option><option value=out>Going out (only if outgoing is blocked)</option></select></label>
+<label class=fl>From<select name=remote><option value=local>This PC's own network</option><option value=list>Only these addresses</option><option value=any>Anywhere</option></select></label>
+<label class=fl data-r=1>Addresses<input name=addresses placeholder="192.168.70.20, 192.168.70.0/24"></label>
+<label class=fl>On<select name=profiles><option value=dp>Office and home networks</option><option value=all>All networks, public Wi-Fi too</option><option value=d>The domain network only</option></select></label>
+<label class=fl>Why (optional)<input name=why maxlength=200 placeholder="kept on the rule"></label>
+{extra}<button>Add exception</button></form>{FW_FORM_JS}"""
+
+
+def firewall_rows(q, sel, cust, inst, hid, name):
+    """Machine > Fix it > Firewall (hub 2.70.0): the hub's exceptions, apps Windows blocked, add/remove."""
+    from urllib.parse import quote
+    import firewall
+    rows = []
+    sm = "min-height:30px;padding:3px 10px;font-size:13px"
+
+    def rm_btn(short):
+        conf = f"Remove the firewall exception '{short}' from {name}?"
+        return (f"<form method=post action=/actions/fix style='display:inline' onsubmit=\"return confirm({_js(conf)})\">{hid}"
+                f"<input type=hidden name=back value=firewall><input type=hidden name=fix value=firewall-remove>"
+                f"<input type=hidden name=rule value='{esc(short)}'><button class=sec style='{sm}'>Remove</button></form>")
+
+    def what(r):
+        if r.get("program") and r["program"] != "Any":
+            w = r["program"].split("\\")[-1]
+            return w + (f" ({r['proto']} {r['lport']})" if r.get("lport") not in ("", "Any") else "")
+        if r.get("proto", "").startswith("ICMP"):
+            return "ping (" + r["proto"] + ")"
+        port = r.get("lport") if r.get("dir") == "Inbound" else r.get("rport")
+        return f"{r.get('proto', '')} {port}".strip()
+
+    def frm(r):
+        a = r.get("remote", "")
+        return {"Any": "anywhere", "LocalSubnet": "own network"}.get(a, a.replace("LocalSubnet", "own network"))
+
+    if q.get("fw"):
+        try:
+            d = firewall.list_rules(cust, inst)
+        except Exception as e:
+            d = None
+            rows.append(f"<p class=err>Couldn't read the firewall on {esc(name)}: {esc(e)}</p>")
+        if d is not None:
+            ign = [p["name"] for p in d["profiles"] if p.get("local") == "False"]
+            off = [p["name"] for p in d["profiles"] if p.get("on") == "False"]
+            act = ", ".join(d.get("active") or []) or "unknown"
+            rows.append(f"<p class=muted>Networks it's on now: <strong>{esc(act)}</strong>."
+                        + (f" <span class='badge warn'>Firewall off on {esc('/'.join(off))}</span>" if off else "") + "</p>")
+            if ign:
+                rows.append(f"<div class='notice err'>A Group Policy makes Windows ignore rules made on the PC itself on the "
+                            f"{esc('/'.join(ign))} network(s), so exceptions added here don't work there. Add them to that Group "
+                            "Policy instead (Computer Configuration &gt; Windows Settings &gt; Security Settings &gt; Windows Defender Firewall).</div>")
+            if d["ours"]:
+                seen, trs = set(), []
+                for r in sorted(d["ours"], key=lambda r: r["short"].lower()):
+                    if r["short"] in seen:
+                        continue
+                    seen.add(r["short"])
+                    same = [x for x in d["ours"] if x["short"] == r["short"]]
+                    w = " + ".join(dict.fromkeys(what(x) for x in same))
+                    trs.append(f"<tr><td><b>{esc(r['short'])}</b><div class=muted>{esc(r.get('desc', ''))}</div></td>"
+                               f"<td data-l=Allows>{esc(w)}, {'in' if r['dir'] == 'Inbound' else 'out'}</td><td data-l=From>{esc(frm(r))}</td>"
+                               f"<td data-l=On>{esc(r.get('profile', ''))}</td><td>{rm_btn(r['short'])}</td></tr>")
+                rows.append("<h4>Added by the hub</h4><div style='overflow-x:auto'><table class=stack><tr class=h><th>Exception</th><th>Allows</th>"
+                            "<th>From</th><th>On</th><th></th></tr>" + "".join(trs) + "</table></div>")
+            else:
+                rows.append("<p class=muted>The hub hasn't added any exceptions here yet.</p>")
+            if d["blocked"]:
+                trs = []
+                for r in d["blocked"]:
+                    conf = f"Allow {r['program'].split(chr(92))[-1]} through the firewall on {name}, from its own network, on office and home networks?"
+                    nm = re.sub(r"[^A-Za-z0-9 _.()+\-]", "", r["program"].split("\\")[-1].rsplit(".", 1)[0])[:50] or "App"
+                    trs.append(f"<tr><td>{esc(r['name'])}<div class=muted>{esc(r['program'])}</div></td><td data-l=On>{esc(r.get('profile', ''))}</td>"
+                               f"<td><form method=post action=/actions/fix style='display:inline' onsubmit=\"return confirm({_js(conf)})\">{hid}"
+                               f"<input type=hidden name=back value=firewall><input type=hidden name=fix value=firewall-add><input type=hidden name=kind value=program>"
+                               f"<input type=hidden name=rule value='{esc(nm)}'><input type=hidden name=exe value='{esc(r['program'])}'>"
+                               f"<input type=hidden name=why value='was blocked by the allow access prompt'><button class=sec style='{sm}'>Allow</button></form></td></tr>")
+                rows.append("<h4>Programs Windows is blocking</h4><p class=muted>Windows adds these when someone without admin rights "
+                            "presses Cancel on the 'allow access' prompt. Allow switches the block off and adds an exception "
+                            "(own network, office and home networks; use the form below for other choices).</p>"
+                            "<div style='overflow-x:auto'><table class=stack><tr class=h><th>Program</th><th>On</th><th></th></tr>"
+                            + "".join(trs) + "</table></div>")
+            if d["others"]:
+                trs = "".join(f"<tr><td>{esc(r['name'])}</td><td data-l=Allows>{esc(what(r))}</td><td data-l=From>{esc(frm(r))}</td>"
+                              f"<td data-l=On>{esc(r.get('profile', ''))}</td></tr>" for r in d["others"])
+                rows.append(f"<details style='margin-top:8px'><summary>Other exceptions made on the PC ({len(d['others'])}, shown only)</summary>"
+                            "<div style='overflow-x:auto'><table class=stack><tr class=h><th>Rule</th><th>Allows</th><th>From</th><th>On</th></tr>"
+                            + trs + "</table></div></details>")
+            rows.append(f"<p class=muted>Read from {esc(name)} just now. <a href='/machine?m={quote(sel)}&tab=fix&fw=1#firewall'>Read again</a></p>")
+    else:
+        rows.append(f"<p><a href='/machine?m={quote(sel)}&tab=fix&fw=1#firewall'>Show this machine's firewall exceptions</a> "
+                    "<span class=muted>(also lists programs Windows is blocking)</span></p>")
+    rows.append(firewall_form(hid, "firewall", name))
+    rows.append("<p class=muted>Runs once, straight away, as an administrator on the machine, and is logged and emailed. "
+                "The same name again replaces that exception. Remote Desktop, file sharing, WinRM, SSH and SQL Server are "
+                "never opened to 'Anywhere'. Every PC at once: Customer &gt; All PCs &gt; Firewall exceptions.</p>")
+    return "<div id=firewall></div>" + "".join(rows)
+
+
 def fix_tab(q, sel, cust, inst, role, hid):
     import actions as A
     from urllib.parse import quote
@@ -489,9 +650,14 @@ def fix_tab(q, sel, cust, inst, role, hid):
            fix_row(hid, "repair-system-files", "Repair"),
            f"<p class=muted>To stop a busy process, run a <a href='/machine?m={quote(sel)}&tab=health&live=1'>Live check</a> and press Stop next to it.</p>"]
 
+    suggest = []
+
     def when(ok, row):
-        """Show a fix only where it applies; the rest go under 'Other fixes' so nothing is out of reach."""
+        """Show a fix only where it applies; the rest go under 'Other fixes' so nothing is out of reach. A fix that
+        applies is also listed under 'Suggested for this machine' at the top (hub 2.65.0)."""
         if ok:
+            if row:
+                suggest.append(row)
             return row
         hidden.append(row)
         return ""
@@ -569,18 +735,54 @@ it's done during the next patch night, in this server's own slot (so both Hyper-
 <div class=fxt><b>Uninstall the monitoring agent</b><div class=muted>For a machine being retired or that shouldn't be monitored: removes the agent and its
 scheduled tasks and files, and the hub stops checking it. The startup Group Policy won't put it back.</div></div>
 <input name=confirm class=fxi autocomplete=off autocapitalize=characters placeholder="type {esc(name)} to confirm"><button class=danger>Uninstall</button></form>""")
-    more = (f"<details class=card><summary><b>Other fixes</b> <span class=muted>({len(hidden)} not needed on this machine right now)</span></summary>"
+    more = (f"<details class='card fold'><summary><b>Other fixes</b> <span class=muted>({len(hidden)} not needed on this machine right now)</span></summary>"
             + "".join(hidden) + "</details>") if hidden else ""
     why = A.no_account(cust, name)
+    # hub 2.65.0: what this machine needs first (fixes for its open alerts, then fixes that apply to it), and each group
+    # of fixes folded with the names of its fixes on the fold, so the tab is a short list instead of 30 fixes long
+    from_alerts = []
+    try:
+        import fixes as _F
+        seen = set()
+        for l, _, _ in _active_alerts():
+            if not same_machine(l, cust, inst):
+                continue
+            fx = _F.for_alert(l)
+            if fx and fx[2] not in seen and _F.recently_fixed(l) is None:
+                seen.add(fx[2])
+                from_alerts.append(f"<div class=fx><div class=fxt><b>{esc(fx[2])}</b><div class=muted>for its "
+                                   f"{esc(l.get('alertname', ''))} alert</div></div><a class='btn sec' href='{esc(fx[3].replace(_F.HUB_URL, ''))}'>Fix</a></div>")
+    except Exception:
+        logging.exception("fix tab: alert fixes")
+    rows = from_alerts + [re.sub(r"\bid=fx-", "id=sx-", r) for r in suggest]
+    top = (card("Suggested for this machine", rows) if rows else
+           "<div class=card><h3 style='margin-top:0'>Suggested for this machine</h3><p class=muted style='margin:0'>Nothing: no open "
+           "alert here has a fix, and the optional fixes are already done. Everything else is below.</p></div>")
+
+    def group(title, rows_, open_=False, lead=()):
+        rows_ = [r for r in rows_ if r]
+        names = list(lead) + [re.sub("<[^>]+>", "", n) for n in re.findall(r"<b>(.*?)</b>", "".join(rows_))]
+        names = list(dict.fromkeys(n for n in names if n))
+        hint = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+        return (f"<details class='card fold fixgrp'{' open' if open_ else ''}><summary><b>{title}</b>"
+                + (f"<div class=muted style='font-size:13px;margin:2px 0 0 14px'>{esc(hint)}</div>" if hint else "")
+                + f"</summary>{''.join(rows_)}</details>")
+    opener = ("<script>(function(){function o(){var h=location.hash&&document.getElementById(location.hash.slice(1));"
+              "for(var e=h;e;e=e.parentElement){if(e.tagName==='DETAILS')e.open=true}if(h)h.scrollIntoView()}"
+              "o();window.addEventListener('hashchange',o)})();</script>")
     return ((f"<div class='notice err'>{esc(why)} <a href='/settings?tab=customers#admin-account'>Add an account</a></div>" if why else "")
             + "<p class=muted>Every fix runs once, straight away, on this machine, and is logged and emailed. "
-            "The ones that could disturb someone ask you to confirm first. Fixes this machine doesn't need are tucked away under Other fixes.</p>"
-            + card("Windows Update and restarts", wu)
-            + "<div class=grid2>" + card("Disk", disk) + card("Services and printing", svc)
-            + card("Network and time", net) + card("Security", sec)
-            + (card("Firmware (Dell / HP)", fw) if fw else "")
-            + card("Apps and settings", apps) + card("Remote control (RustDesk)", [rustdesk_rows(cust, inst, hid)])
-            + (card("Laptop VPN (WireGuard)", [wg_rows(cust, inst, hid)]) if f.get("laptop") == 1 else "") + card("Monitoring agent", agent) + "</div>" + more)
+            "The ones that could disturb someone ask you to confirm first. Open a group to see its fixes.</p>"
+            + top
+            + group("Windows Update and restarts", wu, open_=bool(blockers), lead=("Scan or install updates", "Restart now or tonight"))
+            + group("Disk", disk) + group("Services and printing", svc)
+            + group("Network and time", net) + group("Security", sec)
+            + group("Firewall exceptions", [firewall_rows(q, sel, cust, inst, hid, name)], open_=bool(q.get("fw")),
+                    lead=("Allow a program or port", "Programs Windows is blocking"))
+            + (group("Firmware (Dell / HP)", fw) if fw else "")
+            + group("Apps and settings", apps) + group("Remote control (RustDesk)", [rustdesk_rows(cust, inst, hid)])
+            + (group("Laptop VPN (WireGuard)", [wg_rows(cust, inst, hid)]) if f.get("laptop") == 1 else "")
+            + group("Monitoring agent", agent) + more + opener)
 
 
 def machine_facts(cust, inst):

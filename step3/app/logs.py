@@ -62,6 +62,20 @@ MAX_BODY = 4_000_000
 MAX_AGE = 6 * 86400             # Loki refuses lines older than a week
 LEVELS = ("critical", "error", "warning", "info")
 JOBS = ("windows", "linux")
+# Windows events that turn up on almost every PC and mean nothing is wrong (hub 2.65.0). Hidden from the Logs tab
+# (with a "show them" switch), the AI, alert emails and "did the fix work?", so real problems stand out.
+HARMLESS = (
+    ("Microsoft-Windows-DistributedCOM 10016", "DCOM permission warnings that Microsoft says to ignore"),
+    (".NET Runtime 1022", "a .NET program refusing a profiler (often antivirus) to attach"),
+    ("Microsoft-Windows-Windows Firewall With Advanced Security 2042", "the firewall re-reading a setting it can't open"),
+    ("Microsoft-Windows-Kernel-EventTracing 2", "a diagnostics trace session that couldn't start"),
+)
+HARMLESS_RE = "^(" + "|".join(re.escape(p) + ":" for p, _ in HARMLESS) + ")"
+
+
+def not_harmless(q):
+    """A LogQL selector with the known-harmless Windows events taken out."""
+    return q + f" !~ {lq(HARMLESS_RE)}"
 CUST_RE = re.compile(r"^[a-z][a-z0-9-]{1,29}$")
 MACHINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 LOGNAME_RE = re.compile(r"[^A-Za-z0-9 ./_-]")
@@ -360,23 +374,28 @@ def query(logql, start, end, limit=200, direction="backward"):
     return out[:limit]
 
 
-def machine_lines(cust, machine, since_s=86400, level="warning", text="", limit=200, until=None):
-    """A machine's log lines (newest first). text is matched as plain words, any case."""
+def machine_lines(cust, machine, since_s=86400, level="warning", text="", limit=200, until=None, harmless=False):
+    """A machine's log lines (newest first). text is matched as plain words, any case. The known-harmless Windows
+    events (HARMLESS) are left out unless harmless=True."""
     end = until or time.time()
     q = selector(cust, machine, level)
+    if not harmless:
+        q = not_harmless(q)
     if text:
         q += f" |~ {lq('(?i)' + re.escape(text[:200]))}"
     return query(q, end - since_s, end, limit)
 
 
-def counts(cust, machine, since_s=86400):
-    """{level: lines} for a machine over the window."""
+def counts(cust, machine, since_s=86400, harmless=True, only_harmless=False):
+    """{level: lines} for a machine over the window (only_harmless: just the known-harmless events)."""
     if not on():
         return {}
     end = time.time()
+    sel = selector(cust, machine)
+    sel = sel + f" |~ {lq(HARMLESS_RE)}" if only_harmless else sel if harmless else not_harmless(sel)
     try:
         r = requests.get(f"{LOKI}/loki/api/v1/query", timeout=15, params={
-            "query": f"sum by (level) (count_over_time({selector(cust, machine)}[{int(since_s)}s]))", "time": str(int(end))})
+            "query": f"sum by (level) (count_over_time({sel}[{int(since_s)}s]))", "time": str(int(end))})
         return {s["metric"].get("level", "?"): int(float(s["value"][1])) for s in r.json().get("data", {}).get("result", [])}
     except Exception:
         return {}
@@ -500,7 +519,7 @@ def installer(cust, url):
     fp = web_core._cert_fp().replace(":", "").lower()
     cfg = json.dumps({"url": url, "customer": cust, "token": token(cust), "pin": fp}, indent=1)
     return f"""#!/bin/sh
-# TITT log sender for {cust}: sends this machine's journal warnings and errors to the hub (Settings > Logs and dashboards).
+# TITT log sender for {cust}: sends this machine's journal warnings and errors to the hub (Settings > Hub upkeep > Logs and dashboards).
 set -e
 [ "$(id -u)" = 0 ] || {{ echo "Run as root" >&2; exit 1; }}
 command -v python3 >/dev/null || {{ apt-get update -qq && apt-get install -y -qq python3 >/dev/null; }}
@@ -751,13 +770,15 @@ def logs_tab(q, sel, cust, inst, esc, job="windows"):
     if level not in LEVELS:
         level = "warning"
     text = (q.get("q") or "")[:200]
+    show_all = q.get("all") == "1"
     machine = clean_machine(inst)
     try:
-        rows = machine_lines(cust, machine, secs, level, text, limit=300)
+        rows = machine_lines(cust, machine, secs, level, text, limit=300, harmless=show_all)
         err = ""
     except LogsError as e:
         rows, err = [], str(e)
-    n = counts(cust, machine, secs)
+    n = counts(cust, machine, secs, harmless=show_all)
+    hid_n = 0 if show_all or job != "windows" else sum(counts(cust, machine, secs, only_harmless=True).values())
     opts_s = "".join(f"<option value={k}{' selected' if k == since else ''}>{lab}</option>" for k, _, lab in SINCE)
     lv_names = {"critical": "critical only", "error": "errors and worse", "warning": "warnings and worse", "info": "everything"}
     opts_l = "".join(f"<option value={k}{' selected' if k == level else ''}>{lv_names[k]}</option>" for k in LEVELS)
@@ -768,7 +789,17 @@ def logs_tab(q, sel, cust, inst, esc, job="windows"):
          f"<select name=since aria-label=When style='width:auto'>{opts_s}</select> "
          f"<select name=level aria-label=Level style='width:auto'>{opts_l}</select> "
          f"<input name=q value='{esc(text)}' placeholder='Words to find' aria-label='Words to find' style='max-width:16em'> "
+         + (f"<input type=hidden name=all value=1>" if show_all else "") +
          "<button class=sec>Show</button></form>"]
+    from urllib.parse import urlencode
+    tog = {k: v for k, v in {"m": sel, "tab": "logs", "since": since, "level": level, "q": text}.items() if v}
+    if hid_n:
+        h.append(f"<p class=muted>{hid_n:,} harmless Windows event{'s' if hid_n != 1 else ''} hidden "
+                 f"<span title='{esc('; '.join(f'{p}: {w}' for p, w in HARMLESS))}'>(DCOM 10016, .NET 1022 and the like)</span>. "
+                 f"<a href='/machine?{esc(urlencode({**tog, 'all': '1'}))}'>Show them</a></p>")
+    elif show_all:
+        h.append(f"<p class=muted>Showing everything, including harmless Windows events. "
+                 f"<a href='/machine?{esc(urlencode(tog))}'>Hide those</a></p>")
     if err:
         h.append(f"<div class='notice err'>{esc(err)}</div>")
     if rows:
@@ -779,7 +810,7 @@ def logs_tab(q, sel, cust, inst, esc, job="windows"):
             h.append(f"<tr><td data-l=When style='white-space:nowrap'>{datetime.fromtimestamp(t, UK).strftime('%d %b %H:%M:%S')}</td>"
                      f"<td data-l=Level><span class='badge {tone.get(lv, 'mute')}'>{esc(lv)}</span></td>"
                      f"<td data-l=Log>{esc(lab.get('log', ''))}</td>"
-                     f"<td data-l=Message style='white-space:pre-wrap;word-break:break-word'>{esc(line[:1500])}</td></tr>")
+                     f"<td data-l=Message style='white-space:pre-wrap;word-break:break-word'>{_msg_cell(line, esc)}</td></tr>")
         h.append("</table>")
         if len(rows) >= 300:
             h.append("<p class=muted>Showing the newest 300. Narrow it down with the level or words, or use Grafana.</p>")
@@ -790,3 +821,17 @@ def logs_tab(q, sel, cust, inst, esc, job="windows"):
                  + "lines start arriving a minute after that.</p>")
     h.append("</div>")
     return "".join(h)
+
+
+def _msg_cell(line, esc):
+    """The first line of an event (provider id: message) in full, the rest folded (hub 2.64.1): Windows' own help text
+    after it (SceCli 1202 is 1,500 characters) made one event fill the screen and hid the others."""
+    line = line[:1500]
+    head, sep, rest = line.partition(" | ")
+    if len(head) > 240:
+        head, rest, sep = head[:240], head[240:] + (sep + rest if sep else ""), "…"
+    if not rest:
+        return esc(head)
+    return (f"{esc(head)}<details style='display:inline'><summary class=muted style='cursor:pointer;display:inline'> more</summary>"
+            f"<div class=muted>{esc(rest)}</div></details>")
+

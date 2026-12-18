@@ -47,6 +47,8 @@ $tasks = "Monitoring inventory", "Monitoring events", "Monitoring backups"
 foreach ($t in $tasks) {
   $st = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
   Check ($st -and $st.Principal.UserId -eq "SYSTEM") "task '$t' is registered to run as SYSTEM"
+  # agent 1.8.3: laptops on battery still report (Windows skips tasks on battery by default)
+  Check ($st -and -not $st.Settings.DisallowStartIfOnBatteries -and -not $st.Settings.StopIfGoingOnBatteries) "task '$t' runs on battery too"
 }
 foreach ($t in $tasks) { Start-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }   # make sure each has run once
 $deadline = (Get-Date).AddMinutes(12)

@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun target(i: Intent?): Pair<String, String>? {
+        // app 1.6.0: an incident notification opens its timeline page
+        i?.getStringExtra(EXTRA_PATH)?.let { if (it.startsWith("/")) return PAGE to it }
         val c = i?.getStringExtra(EXTRA_CUSTOMER) ?: return null
         val m = i.getStringExtra(EXTRA_MACHINE) ?: return null
         return c to m
@@ -88,6 +90,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CUSTOMER = "customer"
         const val EXTRA_MACHINE = "machine"
+        const val EXTRA_PATH = "path"
+        /** pending.first for a hub page (pending.second is its address) instead of a machine */
+        const val PAGE = "\u0000page"
     }
 }
 
@@ -202,7 +207,10 @@ private fun App(pending: Pair<String, String>?, consumed: () -> Unit) {
         )
     }
     LaunchedEffect(pending) {
-        pending?.let { (c, m) -> nav.openMachine(c, m); consumed() }
+        pending?.let { (c, m) ->
+            if (c == MainActivity.PAGE) nav.navigate("page?path=" + Uri.encode(m)) else nav.openMachine(c, m)
+            consumed()
+        }
     }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: "today"

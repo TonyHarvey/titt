@@ -105,7 +105,7 @@ def _result(q, sel, cust, inst, vol, doc, prev, hid):
     scan = doc["scan"]
     tree = scan["tree"]
     used = doc.get("size", 0) - doc.get("free", 0)
-    h = [f"<div class=kpis>", kpi("Used", D.size_text(used)), kpi("Free", D.size_text(doc.get("free", 0))),
+    h = [f"<div class=kpis>", kpi("Used when scanned", D.size_text(used)), kpi("Free when scanned", D.size_text(doc.get("free", 0))),
          kpi("Files", f"{tree.get('f', 0):,}"), kpi("Scanned", _ago_t(doc.get("t"))), "</div>",
          f"<p class=muted>Scanned {_when(doc.get('t'))} in {doc.get('secs', 0):.0f} seconds. "
          f"Folders and files of {D.size_text(doc.get('threshold', 0))} or more are shown one by one; smaller ones are added up.</p>"]

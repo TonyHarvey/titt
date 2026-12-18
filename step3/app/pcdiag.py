@@ -203,6 +203,9 @@ def crash_card(cust, inst):
     return "".join(h) + "</div>"
 
 
+RAID_RE = re.compile(r"(?i)PERC|RAID|MegaRAID|Smart Array|LOGICAL VOLUME|Virtual Disk")
+
+
 def wear_card(cust, inst):
     s = _sel(cust, inst)
     wear = _rows(f"last_over_time(monitoring_physical_disk_wear_percent{{{s}}}[2d])")
@@ -216,10 +219,17 @@ def wear_card(cust, inst):
     if not (wear or errs or bat or hours):
         return ""
     items = []
+    raid = [l.get("disk", "") for l, v in wear if v == 0 and RAID_RE.search(l.get("disk", ""))]
+    if raid:      # hub 2.64.1: a RAID controller's virtual disk reports 0% "wear", which says nothing about its drives
+        items.append(f"<li><span class='badge mute'>not visible</span> {esc(', '.join(raid))}: RAID virtual disk"
+                     f"{'s' if len(raid) != 1 else ''}, so Windows can't see the drives' wear. Check them in the server's "
+                     "iDRAC/iLO or the RAID tool.</li>")
     for l, v in wear:
         d = l.get("disk", "")
+        if d in raid:
+            continue
         per_year = trend.get(d)
-        tone = "bad" if v >= 90 else "warn" if v >= 70 else "ok"
+        tone = "bad" if v >= 90 else "warn" if v >= 75 else "ok"   # disk_health.WEAR_REPLACE / WEAR_WATCH
         extra = ""
         if per_year and per_year > 0.5:
             left = (100 - v) / per_year

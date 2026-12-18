@@ -65,7 +65,27 @@ fun MachinesScreen(openMachine: (String, String) -> Unit) {
                         (!onlyProblems || it.str("up") != "true" || (it.num("alerts") ?: 0.0) > 0)
                 }
                 val groups = list.groupBy { it.str("customer") }
-                if (list.isEmpty()) item { TittCard { Empty("No machines match.") } }
+                // hub 2.68.0: machines checked until recently that dropped off their site's list: they'd otherwise vanish
+                val lost = d.arr("stopped").filter {
+                    (cust.isEmpty() || it.str("customer") == cust) && (find.isBlank() || it.str("name").contains(find.trim(), ignoreCase = true))
+                }
+                if (lost.isNotEmpty()) item(key = "stopped") {
+                    TittCard(title = "The hub stopped checking ${lost.size} machine${if (lost.size == 1) "" else "s"}") {
+                        Muted("Checked until recently, then dropped off their site's list. They don't show as down and none of their problems can show until they're checked again.")
+                        lost.forEachIndexed { i, m ->
+                            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ListRow(onClick = if (m.str("job") == "windows") ({ openMachine(m.str("customer"), m.str("machine")) }) else null) {
+                                Dot(Tone.Warn)
+                                Column(Modifier.weight(1f)) {
+                                    Text(m.str("name"), style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurface))
+                                    Muted((custs.firstOrNull { it.str("id") == m.str("customer") }?.str("label") ?: m.str("customer")) +
+                                        " · last checked " + dayHm(m.num("last")) + " · " + m.str("why"))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (list.isEmpty() && lost.isEmpty()) item { TittCard { Empty("No machines match.") } }
                 groups.forEach { (c, ms) ->
                     item(key = "c-$c") {
                         TittCard(title = custs.firstOrNull { it.str("id") == c }?.str("label") ?: c) {
